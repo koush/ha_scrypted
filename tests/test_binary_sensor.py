@@ -230,9 +230,7 @@ async def test_unload_cancels_pending_clear(
     assert hass.states.get(PERSON_DETECTED).state == STATE_UNAVAILABLE
 
 
-async def test_entry_sensor_is_a_generic_opening(
-    hass, fake_sdk, enable_custom_integrations
-):
+async def test_entry_sensor_is_a_generic_opening(hass, fake_sdk):
     """Scrypted's EntrySensor covers doors and windows alike."""
     await setup_entry(hass, device_types=["Garage"])
 

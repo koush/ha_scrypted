@@ -124,9 +124,7 @@ async def test_thermostat_range_command(hass, fake_sdk):
     device.setTemperature.assert_awaited_with({"setpoint": [18, 25]})
 
 
-async def test_thermostat_converts_to_the_configured_unit(
-    hass, fake_sdk, enable_custom_integrations
-):
+async def test_thermostat_converts_to_the_configured_unit(hass, fake_sdk):
     """Scrypted reports Celsius; HA shows and accepts the system's unit."""
     hass.config.units = US_CUSTOMARY_SYSTEM
     await setup_entry(hass, device_types=TYPES)
