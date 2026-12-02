@@ -10,6 +10,7 @@ import pytest
 from pytest_homeassistant.common import MockConfigEntry
 from scrypted_sdk import ScryptedConnectionError
 
+from homeassistant.components.frontend import DATA_PANELS
 from homeassistant.components.lovelace.const import DOMAIN as LL_DOMAIN
 from homeassistant.components.lovelace.resources import (
     ResourceStorageCollection,
@@ -21,6 +22,7 @@ from homeassistant.const import (
     CONF_ICON,
     CONF_ID,
     CONF_NAME,
+    CONF_PASSWORD,
     CONF_URL,
     CONF_USERNAME,
 )
@@ -28,10 +30,13 @@ from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from custom_components import scrypted
+from custom_components.scrypted.config_flow import entry_unique_id
 from custom_components.scrypted.const import (
     CONF_AUTO_REGISTER_RESOURCES,
+    CONF_DEVICE_TYPES,
     CONF_ENABLE_ENTITIES,
     CONF_SCRYPTED_NVR,
+    DEFAULT_DEVICE_TYPES,
     DOMAIN,
 )
 from tests.conftest import setup_entry
@@ -887,3 +892,101 @@ async def test_panel_config_names_its_own_entry(
     # decide which entry's Scrypted page to show.
     config = mock_register_built_in_panel.captured_kwargs["config"]
     assert config["iframe_url"] == f"/api/{DOMAIN}/token/entrypoint.html"
+
+
+def _user_entry(username: str) -> MockConfigEntry:
+    """Create an entry for one Scrypted user on the shared test server."""
+    data = {
+        CONF_HOST: "1.2.3.4",
+        CONF_USERNAME: username,
+        CONF_PASSWORD: "p",
+        CONF_NAME: f"Scrypted {username}",
+        CONF_ICON: "mdi:memory",
+    }
+    return MockConfigEntry(
+        domain=DOMAIN,
+        data=data,
+        options={
+            CONF_AUTO_REGISTER_RESOURCES: False,
+            CONF_SCRYPTED_NVR: False,
+            CONF_ENABLE_ENTITIES: False,
+            CONF_DEVICE_TYPES: DEFAULT_DEVICE_TYPES,
+        },
+        unique_id=entry_unique_id(data),
+        minor_version=2,
+    )
+
+
+async def test_two_users_on_one_server_keep_separate_panels(
+    hass, fake_sdk, patch_retrieve_token
+):
+    """Regression for #20: one server added once per Scrypted user."""
+
+    async def _token_per_user(data, session):
+        return f"token_{data[CONF_USERNAME]}"
+
+    full = _user_entry("full")
+    restricted = _user_entry("restricted")
+    with patch_retrieve_token(_token_per_user):
+        for entry in (full, restricted):
+            entry.add_to_hass(hass)
+            assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        panels = hass.data[DATA_PANELS]
+        for username in ("full", "restricted"):
+            panel = panels[f"{DOMAIN}_token_{username}"]
+            assert panel.config["iframe_url"] == (
+                f"/api/{DOMAIN}/token_{username}/entrypoint.html"
+            )
+
+        # Disabling the restricted entry (e.g. outside guest mode) leaves the
+        # full one alone, and enabling it again restores its panel.
+        assert await hass.config_entries.async_unload(restricted.entry_id)
+        assert f"{DOMAIN}_token_restricted" not in panels
+        assert f"{DOMAIN}_token_full" in panels
+        assert full.state is ConfigEntryState.LOADED
+
+        assert await hass.config_entries.async_setup(restricted.entry_id)
+        await hass.async_block_till_done()
+        assert restricted.state is ConfigEntryState.LOADED
+        assert f"{DOMAIN}_token_restricted" in panels
+        assert full.state is ConfigEntryState.LOADED
+
+
+async def test_migration_adds_the_username_to_the_unique_id(hass):
+    """Entries keyed by host alone are rekeyed by host and user."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_HOST: "1.2.3.4", CONF_USERNAME: "full"},
+        unique_id="1_2_3_4",
+        minor_version=1,
+    )
+    entry.add_to_hass(hass)
+
+    assert await scrypted.async_migrate_entry(hass, entry)
+    assert entry.unique_id == "1_2_3_4_full"
+    assert entry.minor_version == 2
+
+
+async def test_migration_keeps_legacy_entries_without_credentials(hass):
+    """Entries from before credentials were stored keep their unique_id."""
+    with_host = MockConfigEntry(
+        domain=DOMAIN, options={CONF_HOST: "1.2.3.4"}, unique_id="1_2_3_4"
+    )
+    without_host = MockConfigEntry(domain=DOMAIN, unique_id="legacy")
+    for entry in (with_host, without_host):
+        entry.add_to_hass(hass)
+        assert await scrypted.async_migrate_entry(hass, entry)
+        assert entry.minor_version == 2
+
+    assert with_host.unique_id == "1_2_3_4"
+    assert without_host.unique_id == "legacy"
+
+
+async def test_migration_rejects_a_newer_version(hass):
+    """An entry from a newer major version cannot be read."""
+    entry = MockConfigEntry(domain=DOMAIN, version=2)
+    entry.add_to_hass(hass)
+
+    assert not await scrypted.async_migrate_entry(hass, entry)

@@ -140,10 +140,25 @@ def _get_config_schema(
     return vol.Schema(schema)
 
 
+def entry_unique_id(data: dict[str, Any]) -> str:
+    """Identify an entry by server and Scrypted user.
+
+    One server can be added once per user, e.g. a full and a restricted user
+    for different Home Assistant users. Entries from before credentials were
+    stored have no username and stay keyed by host alone.
+    """
+    host = slugify(data[CONF_HOST])
+    if username := data.get(CONF_USERNAME):
+        return f"{host}_{slugify(username)}"
+    return host
+
+
 class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle a Scrypted config flow."""
 
     VERSION = 1
+    # 2: unique_id covers the username as well as the host.
+    MINOR_VERSION = 2
 
     async def validate_input(self, data: dict[str, Any]) -> bool:
         """Validate that the host is valid."""
@@ -173,7 +188,7 @@ class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None and CONF_USERNAME in user_input:
             if await self.validate_input(user_input):
-                await self.async_set_unique_id(slugify(user_input[CONF_HOST]))
+                await self.async_set_unique_id(entry_unique_id(user_input))
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=user_input[CONF_HOST], data=user_input
@@ -208,7 +223,7 @@ class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors = {}
         if user_input is not None:
             if await self.validate_input(user_input):
-                unique_id = slugify(user_input[CONF_HOST])
+                unique_id = entry_unique_id(user_input)
                 config_entry = self.hass.config_entries.async_get_entry(
                     self.context["entry_id"]
                 )
@@ -235,7 +250,7 @@ class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
                     return self.async_abort(reason="success")
 
-                errors[CONF_NAME] = "already_configured"
+                errors["base"] = "already_configured"
 
             if not errors:
                 errors["base"] = "invalid_host_or_credentials"
