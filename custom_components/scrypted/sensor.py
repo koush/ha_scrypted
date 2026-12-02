@@ -15,6 +15,7 @@ from homeassistant.const import (
     CONF_HOST,
     LIGHT_LUX,
     PERCENTAGE,
+    UV_INDEX,
     EntityCategory,
     UnitOfDensity,
     UnitOfRatio,
@@ -48,6 +49,7 @@ SENSORS: tuple[ScryptedSensorDescription, ...] = (
         device_class=SensorDeviceClass.TEMPERATURE,
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
     ),
     ScryptedSensorDescription(
         key="humidity",
@@ -57,6 +59,7 @@ SENSORS: tuple[ScryptedSensorDescription, ...] = (
         device_class=SensorDeviceClass.HUMIDITY,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
     ),
     ScryptedSensorDescription(
         key="battery",
@@ -66,6 +69,7 @@ SENSORS: tuple[ScryptedSensorDescription, ...] = (
         device_class=SensorDeviceClass.BATTERY,
         native_unit_of_measurement=PERCENTAGE,
         state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=0,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
     ScryptedSensorDescription(
@@ -91,6 +95,8 @@ SENSORS: tuple[ScryptedSensorDescription, ...] = (
         name="UV index",
         interface="UltravioletSensor",
         state_property="ultraviolet",
+        # HA has no UV device class; this unit is the convention.
+        native_unit_of_measurement=UV_INDEX,
         state_class=SensorStateClass.MEASUREMENT,
     ),
     ScryptedSensorDescription(

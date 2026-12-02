@@ -94,6 +94,8 @@ class ScryptedVacuum(ScryptedDeviceEntity, StateVacuumEntity):
             return VacuumActivity.PAUSED if device.paused else VacuumActivity.CLEANING
         if device.docked:
             return VacuumActivity.DOCKED
+        if device.running is None and device.docked is None:
+            return None
         return VacuumActivity.IDLE
 
     async def async_start(self) -> None:

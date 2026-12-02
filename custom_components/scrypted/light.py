@@ -77,6 +77,7 @@ class ScryptedLight(ScryptedDeviceEntity, LightEntity):
         super().__init__(client, entry, device_id, description)
         device = client.sdk.systemManager.getDeviceById(device_id)
         interfaces = set(device.interfaces or [])
+        self._has_brightness = ScryptedInterface.Brightness.value in interfaces
         modes: set[ColorMode] = set()
         if ScryptedInterface.ColorSettingHsv.value in interfaces:
             modes.add(ColorMode.HS)
@@ -118,6 +119,10 @@ class ScryptedLight(ScryptedDeviceEntity, LightEntity):
     def brightness(self) -> int | None:
         """Return the brightness on the 0-255 scale."""
         device = self.device
+        if self._brightness_in_hsv:
+            hsv = (device.hsv if device else None) or {}
+            hsv_value = hsv.get("v")
+            return None if hsv_value is None else round(hsv_value * 255)
         value = device.brightness if device else None
         return None if value is None else round(value * 255 / 100)
 
@@ -163,22 +168,42 @@ class ScryptedLight(ScryptedDeviceEntity, LightEntity):
             return ColorMode.HS if ColorMode.HS in modes else ColorMode.RGB
         return ColorMode.COLOR_TEMP
 
+    @property
+    def _brightness_in_hsv(self) -> bool:
+        """Whether brightness lives in the HSV value channel.
+
+        HS implies brightness in HA; without a Brightness interface the
+        only place scrypted keeps it is the V of HSV.
+        """
+        return not self._has_brightness and ColorMode.HS in self.supported_color_modes
+
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on the light and apply any requested brightness or color."""
         await self._async_device_command("turnOn")
-        if ATTR_BRIGHTNESS in kwargs:
+        brightness = kwargs.get(ATTR_BRIGHTNESS)
+        if brightness is not None and not self._brightness_in_hsv:
             await self._async_device_command(
-                "setBrightness", round(kwargs[ATTR_BRIGHTNESS] * 100 / 255)
+                "setBrightness", round(brightness * 100 / 255)
             )
         if ATTR_COLOR_TEMP_KELVIN in kwargs:
             await self._async_device_command(
                 "setColorTemperature", kwargs[ATTR_COLOR_TEMP_KELVIN]
             )
-        if ATTR_HS_COLOR in kwargs:
-            hue, saturation = kwargs[ATTR_HS_COLOR]
+        hsv_brightness = brightness if self._brightness_in_hsv else None
+        if ATTR_HS_COLOR in kwargs or hsv_brightness is not None:
             device = self.device
-            value = ((device.hsv if device else None) or {}).get("v") or 1
-            await self._async_device_command("setHsv", hue, saturation / 100, value)
+            hsv = (device.hsv if device else None) or {}
+            if ATTR_HS_COLOR in kwargs:
+                hue, saturation = kwargs[ATTR_HS_COLOR]
+                saturation /= 100
+            else:
+                hue, saturation = hsv.get("h") or 0, hsv.get("s") or 0
+            value = (
+                hsv_brightness / 255
+                if hsv_brightness is not None
+                else hsv.get("v") or 1
+            )
+            await self._async_device_command("setHsv", hue, saturation, value)
         if ATTR_RGB_COLOR in kwargs:
             await self._async_device_command("setRgb", *kwargs[ATTR_RGB_COLOR])
 

@@ -144,3 +144,48 @@ async def test_fan_turn_on_remembers_speed_from_push_update(
         "fan", "turn_on", {"entity_id": "fan.attic_fan"}, blocking=True
     )
     device.setFan.assert_awaited_with({"speed": 3})
+
+
+async def test_stopped_fan_is_off_despite_reporting_a_mode(
+    hass, fake_sdk, enable_custom_integrations
+):
+    """Scrypted always reports a mode, so a mode alone must not mean on."""
+    await setup_entry(hass, device_types=TYPES)
+
+    fake_sdk.systemManager.set_property(
+        "fan1",
+        "fan",
+        {"active": False, "speed": 0, "maxSpeed": 4, "mode": "Manual"},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.attic_fan").state == "off"
+
+    # Without the active flag, speed decides.
+    fake_sdk.systemManager.set_property(
+        "fan1", "fan", {"speed": 0, "maxSpeed": 4, "mode": "Auto"}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.attic_fan").state == "off"
+
+
+async def test_fan_without_max_speed_is_on_off(
+    hass, fake_sdk, system_state, enable_custom_integrations
+):
+    """Without maxSpeed, speed is 0 or 1, so any non-zero percentage runs it."""
+    system_state["fan1"]["fan"] = {"value": {"speed": 1, "mode": "Manual"}}
+    await setup_entry(hass, device_types=TYPES)
+    state = hass.states.get("fan.attic_fan")
+    assert state.state == "on"
+    assert state.attributes["percentage"] == 100
+    assert state.attributes["percentage_step"] == 100
+    # Mode is reported but the fan offers no preset modes.
+    assert state.attributes.get("preset_mode") is None
+
+    device = fake_sdk.systemManager.getDeviceById("fan1")
+    await hass.services.async_call(
+        "fan",
+        "set_percentage",
+        {"entity_id": "fan.attic_fan", "percentage": 30},
+        blocking=True,
+    )
+    device.setFan.assert_awaited_with({"speed": 1})

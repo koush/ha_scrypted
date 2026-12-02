@@ -157,3 +157,43 @@ async def test_rgb_and_temp_light_color_mode(
     await hass.async_block_till_done()
     state = hass.states.get("light.rgb_temp_strip")
     assert state.attributes["color_mode"] == "color_temp"
+
+
+async def test_hs_light_without_brightness_interface(
+    hass, fake_sdk, system_state, enable_custom_integrations
+):
+    """HS implies brightness in HA; without Brightness it is HSV's value."""
+    system_state["light5"] = copy.deepcopy(system_state["light1"])
+    system_state["light5"]["name"] = {"value": "Hsv Bulb"}
+    system_state["light5"]["interfaces"] = {
+        "value": ["OnOff", "ColorSettingHsv", "Online"]
+    }
+    system_state["light5"]["hsv"] = {"value": {"h": 120, "s": 0.5, "v": 0.5}}
+    system_state["light5"]["on"] = {"value": True}
+    await setup_entry(hass, device_types=TYPES)
+
+    state = hass.states.get("light.hsv_bulb")
+    assert state.attributes["supported_color_modes"] == ["hs"]
+    assert state.attributes["brightness"] == 128
+
+    device = fake_sdk.systemManager.getDeviceById("light5")
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.hsv_bulb", "brightness": 255},
+        blocking=True,
+    )
+    device.setHsv.assert_awaited_with(120, 0.5, 1.0)
+
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.hsv_bulb", "hs_color": [200, 40], "brightness": 51},
+        blocking=True,
+    )
+    device.setHsv.assert_awaited_with(200, 0.4, 0.2)
+    device.setBrightness.assert_not_awaited()
+
+    fake_sdk.systemManager.set_property("light5", "hsv", None)
+    await hass.async_block_till_done()
+    assert hass.states.get("light.hsv_bulb").attributes["brightness"] is None

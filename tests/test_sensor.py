@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant.const import CONF_HOST
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.scrypted import ScryptedRuntimeData, sensor
 from custom_components.scrypted.const import DOMAIN
@@ -73,3 +74,31 @@ def test_sensor_native_value_none(fake_sdk):
     entity = ScryptedSensor(client, entry, "leak1", description)
     fake_sdk.systemManager.systemState["leak1"].pop("temperature")
     assert entity.native_value is None
+
+
+async def test_sensor_units_and_display_precision(hass, fake_sdk, system_state):
+    """UV index carries its unit; raw scrypted floats get a display precision."""
+    system_state["leak1"]["interfaces"]["value"].append("UltravioletSensor")
+    system_state["leak1"]["ultraviolet"] = {"value": 3.2}
+    await setup_entry(hass)
+
+    uv = hass.states.get("sensor.basement_basement_leak_uv_index")
+    assert uv is not None
+    assert uv.attributes["unit_of_measurement"] == "UV index"
+
+    registry = er.async_get(hass)
+    precision = {
+        entity_id: registry.async_get(entity_id).options["sensor"][
+            "suggested_display_precision"
+        ]
+        for entity_id in (
+            "sensor.basement_basement_leak_temperature",
+            "sensor.basement_basement_leak_humidity",
+            "sensor.porch_front_door_cam_battery",
+        )
+    }
+    assert precision == {
+        "sensor.basement_basement_leak_temperature": 1,
+        "sensor.basement_basement_leak_humidity": 0,
+        "sensor.porch_front_door_cam_battery": 0,
+    }
