@@ -1,5 +1,6 @@
 """The Scrypted integration."""
 
+import asyncio
 from dataclasses import dataclass
 import logging
 from typing import Any
@@ -20,7 +21,12 @@ from homeassistant.components.lovelace.resources import (
     ResourceYAMLCollection,
 )
 from homeassistant.components.persistent_notification import async_create
-from homeassistant.config_entries import SOURCE_IMPORT, SOURCE_REAUTH, ConfigEntry
+from homeassistant.config_entries import (
+    SOURCE_IMPORT,
+    SOURCE_REAUTH,
+    ConfigEntry,
+    ConfigEntryState,
+)
 from homeassistant.const import (
     CONF_HOST,
     CONF_ICON,
@@ -80,6 +86,7 @@ PLATFORMS = [
 
 _LOGGER = logging.getLogger(__name__)
 _RESOURCE_TRACKER = f"{DOMAIN}_lovelace_resources"
+_RESOURCE_LOCK = f"{DOMAIN}_lovelace_resources_lock"
 _OPTION_DEFAULTS = {
     CONF_AUTO_REGISTER_RESOURCES: False,
     CONF_SCRYPTED_NVR: False,
@@ -97,39 +104,64 @@ def _get_card_resource_definitions(token: str) -> list[tuple[str, str]]:
     ]
 
 
-async def _async_register_lovelace_resource(
-    hass: HomeAssistant, token: str, entry_id: str
-) -> None:
-    """Register the Lovelace resources used by the custom cards.
+def _resource_lock(hass: HomeAssistant) -> asyncio.Lock:
+    """Serialize resource changes; HA sets up a domain's entries concurrently."""
+    return hass.data.setdefault(_RESOURCE_LOCK, asyncio.Lock())
 
-    We inspect the current Lovelace storage collection and only create entries for URLs
-    that are missing. When an entry is auto-created we remember which URLs belong to the
-    config entry so a later unload can tear down exactly the resources the integration added.
-    """
+
+async def _async_get_resources(
+    hass: HomeAssistant,
+) -> ResourceStorageCollection | ResourceYAMLCollection | None:
+    """Return the loaded Lovelace resource collection, if Lovelace has one."""
     lovelace_data = hass.data.get(LL_DOMAIN)
     if not lovelace_data or not lovelace_data.resources:
-        return
-
+        return None
     resources: ResourceStorageCollection | ResourceYAMLCollection = (
         lovelace_data.resources
     )
     if not resources.loaded:
         await resources.async_load()
         resources.loaded = True
+    return resources
 
-    # Keep track of which URLs we created so we can cleanly undo only those later.
-    tracker: dict[str, set[str]] = hass.data.setdefault(_RESOURCE_TRACKER, {})
-    entry_tracker = tracker.setdefault(entry_id, set())
 
-    for resource_type, resource_url in _get_card_resource_definitions(token):
-        # Skip creation when Home Assistant already has an entry for this URL.
-        try:
-            resource_id = next(
-                data.get(CONF_ID)
-                for data in resources.async_items()
-                if data[CONF_URL] == resource_url
-            )
-        except StopIteration:
+async def _async_register_lovelace_resource(
+    hass: HomeAssistant, token: str, entry_id: str
+) -> None:
+    """Register the Lovelace resources used by the custom cards, once.
+
+    The NVR cards script defines its custom elements without checking whether
+    they exist, and a page can define each element only once. Every entry's
+    copy has its own token in the URL, so the browser would run a second copy
+    and it would throw. Register them only when no loaded entry's token
+    already serves them. URLs this entry creates are remembered so unload can
+    hand them over or remove exactly those.
+    """
+    async with _resource_lock(hass):
+        if (resources := await _async_get_resources(hass)) is None:
+            return
+
+        live_tokens = list(hass.data.get(DOMAIN, {}))
+        tracker: dict[str, set[str]] = hass.data.setdefault(_RESOURCE_TRACKER, {})
+        entry_tracker = tracker.setdefault(entry_id, set())
+        items = resources.async_items()
+
+        for index, (resource_type, resource_url) in enumerate(
+            _get_card_resource_definitions(token)
+        ):
+            served_urls = {
+                _get_card_resource_definitions(live_token)[index][1]
+                for live_token in live_tokens
+            }
+            if existing := next(
+                (data for data in items if data[CONF_URL] in served_urls), None
+            ):
+                _LOGGER.debug(
+                    "Scrypted Lovelace resource already registered as %s",
+                    existing[CONF_URL],
+                )
+                continue
+
             if isinstance(resources, ResourceYAMLCollection):
                 _LOGGER.warning(
                     "Scrypted Lovelace resource can't automatically be registered "
@@ -150,81 +182,96 @@ async def _async_register_lovelace_resource(
                 data.get(CONF_ID),
                 entry_id,
             )
-        else:
-            _LOGGER.debug(
-                "Scrypted Lovelace resource already registered with resource ID %s",
-                resource_id,
-            )
 
-    if not entry_tracker:
-        tracker.pop(entry_id, None)
-    if not tracker:
-        hass.data.pop(_RESOURCE_TRACKER, None)
+        if not entry_tracker:
+            tracker.pop(entry_id, None)
+        if not tracker:
+            hass.data.pop(_RESOURCE_TRACKER, None)
+
+
+def _resource_successor(hass: HomeAssistant, entry_id: str) -> str | None:
+    """Return the token of another loaded entry that registers resources."""
+    return next(
+        (
+            token
+            for token, entry in hass.data.get(DOMAIN, {}).items()
+            if entry.entry_id != entry_id
+            and entry.state is ConfigEntryState.LOADED
+            and entry.options.get(CONF_AUTO_REGISTER_RESOURCES)
+        ),
+        None,
+    )
 
 
 async def _async_unregister_lovelace_resource(
-    hass: HomeAssistant, entry_id: str
+    hass: HomeAssistant, token: str, entry_id: str
 ) -> None:
-    """Remove any Lovelace resources created for this entry.
+    """Hand over or remove the Lovelace resources this entry created.
 
-    During unload we look up the URLs that were created while the entry was active and
-    remove only those resources, leaving any manually registered URLs intact.
+    Only URLs created while the entry was active are touched, so manually
+    registered resources stay. When another loaded entry registers resources
+    too, the URLs move to its token, keeping the cards working without
+    loading the script twice; otherwise they are removed.
     """
-    tracker: dict[str, set[str]] | None = hass.data.get(_RESOURCE_TRACKER)
-    if not tracker or entry_id not in tracker:
-        return
+    async with _resource_lock(hass):
+        tracker: dict[str, set[str]] | None = hass.data.get(_RESOURCE_TRACKER)
+        if not tracker or not (tracked_urls := tracker.pop(entry_id, None)):
+            if tracker is not None and not tracker:
+                hass.data.pop(_RESOURCE_TRACKER, None)
+            return
 
-    tracked_urls = tracker.pop(entry_id)
-    if not tracked_urls:
-        if not tracker:
-            hass.data.pop(_RESOURCE_TRACKER, None)
-        return
+        if (resources := await _async_get_resources(hass)) is None or isinstance(
+            resources, ResourceYAMLCollection
+        ):
+            # Gone, or switched to YAML mode after registration: nothing we
+            # can change.
+            if not tracker:
+                hass.data.pop(_RESOURCE_TRACKER, None)
+            return
 
-    lovelace_data = hass.data.get(LL_DOMAIN)
-    if not lovelace_data or not lovelace_data.resources:
-        if not tracker:
-            hass.data.pop(_RESOURCE_TRACKER, None)
-        return
-
-    resources: ResourceStorageCollection | ResourceYAMLCollection = (
-        lovelace_data.resources
-    )
-    if not resources.loaded:
-        await resources.async_load()
-        resources.loaded = True
-
-    for resource_url in tracked_urls:
-        # Only delete resources that are still present and managed via storage.
-        try:
-            resource_id = next(
-                data.get(CONF_ID)
-                for data in resources.async_items()
-                if data[CONF_URL] == resource_url
+        successor = _resource_successor(hass, entry_id)
+        successor_urls = (
+            dict(
+                zip(
+                    (url for _, url in _get_card_resource_definitions(token)),
+                    (url for _, url in _get_card_resource_definitions(successor)),
+                    strict=True,
+                )
             )
-        except StopIteration:
+            if successor
+            else {}
+        )
+        items = {data[CONF_URL]: data[CONF_ID] for data in resources.async_items()}
+
+        for resource_url in tracked_urls:
+            if (resource_id := items.get(resource_url)) is None:
+                _LOGGER.debug(
+                    "Scrypted resource %s was not found while unloading entry %s",
+                    resource_url,
+                    entry_id,
+                )
+                continue
+
+            if new_url := successor_urls.get(resource_url):
+                await resources.async_update_item(resource_id, {CONF_URL: new_url})
+                successor_entry = hass.data[DOMAIN][successor]
+                tracker.setdefault(successor_entry.entry_id, set()).add(new_url)
+                _LOGGER.debug(
+                    "Handed Scrypted Lovelace resource (resource ID %s) to entry %s",
+                    resource_id,
+                    successor_entry.entry_id,
+                )
+                continue
+
+            await resources.async_delete_item(resource_id)
             _LOGGER.debug(
-                "Scrypted resource %s was not found while unloading entry %s",
-                resource_url,
+                "Removed Scrypted Lovelace resource (resource ID %s) for entry %s",
+                resource_id,
                 entry_id,
             )
-            continue
 
-        if isinstance(resources, ResourceYAMLCollection):
-            _LOGGER.debug(
-                "Resources switched to YAML mode after registration, skipping automatic removal for %s",
-                resource_url,
-            )
-            continue
-
-        await resources.async_delete_item(resource_id)
-        _LOGGER.debug(
-            "Removed Scrypted Lovelace resource (resource ID %s) for entry %s",
-            resource_id,
-            entry_id,
-        )
-
-    if not tracker:
-        hass.data.pop(_RESOURCE_TRACKER, None)
+        if not tracker:
+            hass.data.pop(_RESOURCE_TRACKER, None)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -483,7 +530,7 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
         if entry.entry_id == config_entry.entry_id
     )
 
-    await _async_unregister_lovelace_resource(hass, config_entry.entry_id)
+    await _async_unregister_lovelace_resource(hass, token, config_entry.entry_id)
 
     hass.data[DOMAIN].pop(token)
     if not hass.data[DOMAIN]:

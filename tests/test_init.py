@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -66,6 +67,13 @@ class FakeStorageResources(ResourceStorageCollection):
         self.created.append(item)
         return item
 
+    async def async_update_item(self, resource_id, updates):
+        for item in self._items:
+            if item[CONF_ID] == resource_id:
+                item.update(updates)
+                return item
+        raise KeyError(resource_id)
+
     async def async_delete_item(self, resource_id):
         self._items = [item for item in self._items if item[CONF_ID] != resource_id]
         self.deleted.append(resource_id)
@@ -116,6 +124,7 @@ async def test_register_storage_skips_existing(hass):
         ]
     )
     hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    hass.data[DOMAIN] = {"token": MockConfigEntry(domain=DOMAIN)}
     await scrypted._async_register_lovelace_resource(hass, "token", "entry")
     assert scrypted._RESOURCE_TRACKER not in hass.data
     assert not resources.created
@@ -129,6 +138,109 @@ async def test_register_yaml_warns(hass, caplog):
     assert "can't automatically be registered" in caplog.text
 
 
+def _card_urls(token: str) -> list[str]:
+    return [url for _, url in scrypted._get_card_resource_definitions(token)]
+
+
+def _loaded_entry(hass, token: str, auto_register: bool = True) -> MockConfigEntry:
+    """Add a loaded entry with the given token to the integration's data."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        options={CONF_AUTO_REGISTER_RESOURCES: auto_register},
+        state=ConfigEntryState.LOADED,
+    )
+    entry.add_to_hass(hass)
+    hass.data.setdefault(DOMAIN, {})[token] = entry
+    return entry
+
+
+async def test_register_skips_cards_another_entry_serves(hass):
+    """Regression: the cards script must load once, whichever entry serves it.
+
+    It defines its custom elements without checking, so a second copy under
+    another entry's token throws in the browser.
+    """
+    resources = FakeStorageResources(
+        [
+            {CONF_ID: 1, CONF_URL: _card_urls("full")[0], "type": "module"},
+            {CONF_ID: 2, CONF_URL: _card_urls("full")[1], "type": "css"},
+        ]
+    )
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    _loaded_entry(hass, "full")
+    guest = _loaded_entry(hass, "guest")
+
+    await scrypted._async_register_lovelace_resource(hass, "guest", guest.entry_id)
+
+    assert not resources.created
+    assert scrypted._RESOURCE_TRACKER not in hass.data
+
+
+async def test_register_adds_cards_when_only_a_stale_token_has_them(hass):
+    """Cards under a token no loaded entry has are not served; add ours."""
+    resources = FakeStorageResources(
+        [{CONF_ID: 1, CONF_URL: _card_urls("old")[0], "type": "module"}]
+    )
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    entry = _loaded_entry(hass, "tok")
+
+    await scrypted._async_register_lovelace_resource(hass, "tok", entry.entry_id)
+
+    assert [item[CONF_URL] for item in resources.created] == _card_urls("tok")
+
+
+async def test_concurrent_registration_creates_the_cards_once(hass):
+    """HA sets up a domain's entries concurrently; only one may register."""
+    resources = FakeStorageResources()
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    full = _loaded_entry(hass, "full")
+    guest = _loaded_entry(hass, "guest")
+
+    await asyncio.gather(
+        scrypted._async_register_lovelace_resource(hass, "full", full.entry_id),
+        scrypted._async_register_lovelace_resource(hass, "guest", guest.entry_id),
+    )
+
+    assert len(resources.created) == 2
+    assert {item[CONF_URL] for item in resources.created} == set(_card_urls("full"))
+
+
+async def test_unregister_hands_the_cards_to_another_entry(hass):
+    """Unloading the entry that serves the cards moves them, not removes them."""
+    resources = FakeStorageResources()
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    full = _loaded_entry(hass, "full")
+    guest = _loaded_entry(hass, "guest")
+    await scrypted._async_register_lovelace_resource(hass, "full", full.entry_id)
+
+    await scrypted._async_unregister_lovelace_resource(hass, "full", full.entry_id)
+
+    assert not resources.deleted
+    assert [item[CONF_URL] for item in resources.async_items()] == _card_urls("guest")
+    assert hass.data[scrypted._RESOURCE_TRACKER] == {
+        guest.entry_id: set(_card_urls("guest"))
+    }
+
+    # The new owner removes them when it unloads with no one left.
+    del hass.data[DOMAIN]["full"]
+    await scrypted._async_unregister_lovelace_resource(hass, "guest", guest.entry_id)
+    assert not resources.async_items()
+    assert scrypted._RESOURCE_TRACKER not in hass.data
+
+
+async def test_unregister_skips_entries_without_auto_register(hass):
+    """Only an entry that registers resources itself can take them over."""
+    resources = FakeStorageResources()
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    full = _loaded_entry(hass, "full")
+    _loaded_entry(hass, "guest", auto_register=False)
+    await scrypted._async_register_lovelace_resource(hass, "full", full.entry_id)
+
+    await scrypted._async_unregister_lovelace_resource(hass, "full", full.entry_id)
+
+    assert not resources.async_items()
+
+
 async def test_unregister_storage_removes_resources(hass):
     """Test case for test_unregister_storage_removes_resources."""
     base = "/api/scrypted/tok/endpoint/@scrypted/nvr/assets/web-components"
@@ -140,7 +252,7 @@ async def test_unregister_storage_removes_resources(hass):
     )
     hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
     hass.data[scrypted._RESOURCE_TRACKER] = {"entry": {f"{base}.js", f"{base}.css"}}
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert set(resources.deleted) == {10, 11}
     assert scrypted._RESOURCE_TRACKER not in hass.data
 
@@ -148,20 +260,20 @@ async def test_unregister_storage_removes_resources(hass):
 async def test_unregister_empty_tracked_urls_cleans_tracker(hass):
     """Test case for test_unregister_empty_tracked_urls_cleans_tracker."""
     hass.data[scrypted._RESOURCE_TRACKER] = {"entry": set()}
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert scrypted._RESOURCE_TRACKER not in hass.data
 
 
 async def test_unregister_without_lovelace_data_cleans_tracker(hass):
     """Test case for test_unregister_without_lovelace_data_cleans_tracker."""
     hass.data[scrypted._RESOURCE_TRACKER] = {"entry": {"/missing"}}
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert scrypted._RESOURCE_TRACKER not in hass.data
 
 
 async def test_unregister_without_tracker_is_noop(hass):
     """Test case for test_unregister_without_tracker_is_noop."""
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert scrypted._RESOURCE_TRACKER not in hass.data
 
 
@@ -171,7 +283,7 @@ async def test_unregister_logs_missing_resources(hass, caplog):
     resources = FakeStorageResources([{CONF_ID: 10, CONF_URL: f"{base}.js"}])
     hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
     hass.data[scrypted._RESOURCE_TRACKER] = {"entry": {f"{base}.js", f"{base}.css"}}
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert resources.deleted == [10]
     assert "was not found" in caplog.text
 
@@ -187,7 +299,7 @@ async def test_unregister_yaml_resources_skip_deletion(hass):
     )
     hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
     hass.data[scrypted._RESOURCE_TRACKER] = {"entry": {f"{base}.js", f"{base}.css"}}
-    await scrypted._async_unregister_lovelace_resource(hass, "entry")
+    await scrypted._async_unregister_lovelace_resource(hass, "tok", "entry")
     assert not resources.deleted
 
 
