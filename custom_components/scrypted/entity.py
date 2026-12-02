@@ -35,6 +35,22 @@ from .hub import ScryptedClient
 
 _LOGGER = logging.getLogger(__name__)
 
+
+def _registry_text(value: Any) -> str | None:
+    """Coerce a plugin-reported info field to the text the device registry needs.
+
+    Plugins fill ``info`` with whatever their API returns, so model numbers,
+    firmware versions and serials can arrive as numbers. The device registry
+    only accepts strings from HA 2026.12 on.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    # JSON has no int type, so a numeric serial can arrive as 123456.0.
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 # systemState property backing the Online interface.
 ONLINE_PROPERTY = "online"
 
@@ -174,13 +190,13 @@ class ScryptedDeviceEntity(Entity):
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"{entry.entry_id}_{device_id}")},
             name=device.name,
-            manufacturer=info.get("manufacturer"),
-            model=info.get("model"),
-            sw_version=info.get("version") or info.get("firmware"),
-            serial_number=info.get("serialNumber"),
+            manufacturer=_registry_text(info.get("manufacturer")),
+            model=_registry_text(info.get("model")),
+            sw_version=_registry_text(info.get("version") or info.get("firmware")),
+            serial_number=_registry_text(info.get("serialNumber")),
             suggested_area=device.room,
             via_device_id=hub_device_id,
-            configuration_url=info.get("managementUrl"),
+            configuration_url=_registry_text(info.get("managementUrl")),
         )
 
     @property

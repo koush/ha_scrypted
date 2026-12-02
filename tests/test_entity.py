@@ -327,3 +327,48 @@ async def test_setup_does_not_use_deprecated_via_device(
     await setup_entry(hass)
 
     assert "deprecated `via_device`" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        (
+            {"serialNumber": 123456},
+            {"serial_number": "123456"},
+        ),
+        (
+            # JSON numbers can decode as floats; keep whole numbers integral.
+            {"serialNumber": 123456.0},
+            {"serial_number": "123456"},
+        ),
+        (
+            {"manufacturer": 42, "model": 3220, "version": 2},
+            {"manufacturer": "42", "model": "3220", "sw_version": "2"},
+        ),
+        (
+            {"firmware": 1.5},
+            {"sw_version": "1.5"},
+        ),
+        (
+            {"serialNumber": True},
+            {"serial_number": None},
+        ),
+    ],
+)
+async def test_numeric_info_is_registered_as_text(
+    hass, system_state, enable_custom_integrations, info, expected
+):
+    """Regression for #73: the registry rejects non-string info from 2026.12."""
+    cam_info = system_state["cam1"]["info"]["value"]
+    for key in ("manufacturer", "model", "version", "firmware", "serialNumber"):
+        cam_info.pop(key, None)
+    cam_info.update(info)
+    entry = await setup_entry(hass)
+
+    cam = dr.async_get(hass).async_get_device_by_identifier(
+        (DOMAIN, f"{entry.entry_id}_cam1"), entry.entry_id
+    )
+
+    assert cam is not None
+    for attr, value in expected.items():
+        assert getattr(cam, attr) == value
