@@ -231,3 +231,50 @@ async def test_hs_and_temp_light_without_brightness_keeps_color_temp(
     device.setHsv.assert_awaited_with(120, 0.5, 1.0)
     device.setColorTemperature.assert_awaited_with(3000)
     assert commands == ["setHsv", "setColorTemperature"]
+
+
+async def test_brightness_only_keeps_a_color_temp_light_white(
+    hass, fake_sdk, system_state, enable_custom_integrations
+):
+    """Moving only the brightness must not leave white (color temp) mode."""
+    system_state["light6"] = copy.deepcopy(system_state["light1"])
+    system_state["light6"]["name"] = {"value": "Tunable Bulb"}
+    system_state["light6"]["interfaces"] = {
+        "value": ["OnOff", "ColorSettingHsv", "ColorSettingTemperature", "Online"]
+    }
+    # Unsaturated, so the light reports color temp mode.
+    system_state["light6"]["hsv"] = {"value": {"h": 120, "s": 0, "v": 0.5}}
+    system_state["light6"]["colorTemperature"] = {"value": 2700}
+    system_state["light6"]["on"] = {"value": True}
+    await setup_entry(hass, device_types=TYPES)
+    state = hass.states.get("light.tunable_bulb")
+    assert state.attributes["color_mode"] == "color_temp"
+
+    device = fake_sdk.systemManager.getDeviceById("light6")
+    commands: list[str] = []
+    device.setHsv.side_effect = lambda *args: commands.append("setHsv")
+    device.setColorTemperature.side_effect = lambda *args: commands.append(
+        "setColorTemperature"
+    )
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.tunable_bulb", "brightness": 255},
+        blocking=True,
+    )
+
+    device.setHsv.assert_awaited_with(120, 0, 1.0)
+    device.setColorTemperature.assert_awaited_with(2700)
+    assert commands == ["setHsv", "setColorTemperature"]
+
+    # In color (HS) mode a brightness change leaves the color alone.
+    device.setColorTemperature.reset_mock()
+    fake_sdk.systemManager.set_property("light6", "hsv", {"h": 120, "s": 0.5, "v": 1})
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {"entity_id": "light.tunable_bulb", "brightness": 128},
+        blocking=True,
+    )
+    device.setColorTemperature.assert_not_awaited()
