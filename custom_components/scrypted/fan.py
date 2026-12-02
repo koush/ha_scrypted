@@ -16,7 +16,10 @@ from homeassistant.components.fan import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.util.percentage import percentage_to_ranged_value
+from homeassistant.util.percentage import (
+    percentage_to_ranged_value,
+    ranged_value_to_percentage,
+)
 
 from .entity import (
     ScryptedDeviceEntity,
@@ -97,7 +100,11 @@ class ScryptedFan(ScryptedDeviceEntity, FanEntity):
     def percentage(self) -> int | None:
         """Return the current speed as a percentage of maxSpeed."""
         speed = self._status.get("speed")
-        return None if speed is None else min(100, round(speed * 100 / self._max_speed))
+        if speed is None:
+            return None
+        # HA's scaling rounds down here and up in async_set_percentage, so a
+        # percentage read from the fan maps back to the same speed.
+        return min(100, ranged_value_to_percentage((1, self._max_speed), speed))
 
     @property
     def is_on(self) -> bool | None:

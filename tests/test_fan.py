@@ -167,6 +167,13 @@ async def test_stopped_fan_is_off_despite_reporting_a_mode(
     await hass.async_block_till_done()
     assert hass.states.get("fan.attic_fan").state == "off"
 
+    # No speed reported: no percentage either.
+    fake_sdk.systemManager.set_property(
+        "fan1", "fan", {"active": False, "mode": "Auto"}
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("fan.attic_fan").attributes["percentage"] is None
+
 
 async def test_fan_without_max_speed_is_on_off(
     hass, fake_sdk, system_state, enable_custom_integrations
@@ -189,3 +196,24 @@ async def test_fan_without_max_speed_is_on_off(
         blocking=True,
     )
     device.setFan.assert_awaited_with({"speed": 1})
+
+
+async def test_three_speed_fan_percentage_round_trips(
+    hass, fake_sdk, system_state, enable_custom_integrations
+):
+    """A percentage read from the fan must map back to the same speed."""
+    system_state["fan1"]["fan"] = {
+        "value": {"active": True, "speed": 2, "maxSpeed": 3, "mode": "Manual"}
+    }
+    await setup_entry(hass, device_types=TYPES)
+    percentage = hass.states.get("fan.attic_fan").attributes["percentage"]
+    assert percentage == 66
+
+    device = fake_sdk.systemManager.getDeviceById("fan1")
+    await hass.services.async_call(
+        "fan",
+        "set_percentage",
+        {"entity_id": "fan.attic_fan", "percentage": percentage},
+        blocking=True,
+    )
+    device.setFan.assert_awaited_with({"speed": 2})

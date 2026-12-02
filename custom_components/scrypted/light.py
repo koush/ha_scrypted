@@ -185,10 +185,6 @@ class ScryptedLight(ScryptedDeviceEntity, LightEntity):
             await self._async_device_command(
                 "setBrightness", round(brightness * 100 / 255)
             )
-        if ATTR_COLOR_TEMP_KELVIN in kwargs:
-            await self._async_device_command(
-                "setColorTemperature", kwargs[ATTR_COLOR_TEMP_KELVIN]
-            )
         hsv_brightness = brightness if self._brightness_in_hsv else None
         if ATTR_HS_COLOR in kwargs or hsv_brightness is not None:
             device = self.device
@@ -204,6 +200,12 @@ class ScryptedLight(ScryptedDeviceEntity, LightEntity):
                 else hsv.get("v") or 1
             )
             await self._async_device_command("setHsv", hue, saturation, value)
+        # After any HSV write: an HSV brightness update keeps the previous hue
+        # and saturation, which would switch the light back out of color temp.
+        if ATTR_COLOR_TEMP_KELVIN in kwargs:
+            await self._async_device_command(
+                "setColorTemperature", kwargs[ATTR_COLOR_TEMP_KELVIN]
+            )
         if ATTR_RGB_COLOR in kwargs:
             await self._async_device_command("setRgb", *kwargs[ATTR_RGB_COLOR])
 

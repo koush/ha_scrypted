@@ -197,3 +197,37 @@ async def test_hs_light_without_brightness_interface(
     fake_sdk.systemManager.set_property("light5", "hsv", None)
     await hass.async_block_till_done()
     assert hass.states.get("light.hsv_bulb").attributes["brightness"] is None
+
+
+async def test_hs_and_temp_light_without_brightness_keeps_color_temp(
+    hass, fake_sdk, system_state, enable_custom_integrations
+):
+    """The HSV brightness write must not override a requested color temp."""
+    system_state["light6"] = copy.deepcopy(system_state["light1"])
+    system_state["light6"]["name"] = {"value": "Tunable Bulb"}
+    system_state["light6"]["interfaces"] = {
+        "value": ["OnOff", "ColorSettingHsv", "ColorSettingTemperature", "Online"]
+    }
+    system_state["light6"]["hsv"] = {"value": {"h": 120, "s": 0.5, "v": 0.5}}
+    await setup_entry(hass, device_types=TYPES)
+
+    device = fake_sdk.systemManager.getDeviceById("light6")
+    commands: list[str] = []
+    device.setHsv.side_effect = lambda *args: commands.append("setHsv")
+    device.setColorTemperature.side_effect = lambda *args: commands.append(
+        "setColorTemperature"
+    )
+    await hass.services.async_call(
+        "light",
+        "turn_on",
+        {
+            "entity_id": "light.tunable_bulb",
+            "color_temp_kelvin": 3000,
+            "brightness": 255,
+        },
+        blocking=True,
+    )
+
+    device.setHsv.assert_awaited_with(120, 0.5, 1.0)
+    device.setColorTemperature.assert_awaited_with(3000)
+    assert commands == ["setHsv", "setColorTemperature"]
