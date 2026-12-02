@@ -39,6 +39,7 @@ from custom_components.scrypted.const import (
     DEFAULT_DEVICE_TYPES,
     DOMAIN,
 )
+from custom_components.scrypted.sensor import token_sensor_unique_id
 from tests.conftest import setup_entry
 from tests.const import EXAMPLE_HOST
 
@@ -913,7 +914,7 @@ def _user_entry(username: str) -> MockConfigEntry:
             CONF_DEVICE_TYPES: DEFAULT_DEVICE_TYPES,
         },
         unique_id=entry_unique_id(data),
-        minor_version=2,
+        minor_version=3,
     )
 
 
@@ -933,6 +934,19 @@ async def test_two_users_on_one_server_keep_separate_panels(
             assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
+        registry = er.async_get(hass)
+
+        def token_sensor(entry: MockConfigEntry) -> str | None:
+            return registry.async_get_entity_id(
+                "sensor", DOMAIN, token_sensor_unique_id(entry.entry_id)
+            )
+
+        # Each user keeps its own token sensor; they used to share the host
+        # as unique ID, so the second was rejected.
+        assert token_sensor(full) is not None
+        assert token_sensor(restricted) is not None
+        assert token_sensor(full) != token_sensor(restricted)
+
         panels = hass.data[DATA_PANELS]
         for username in ("full", "restricted"):
             panel = panels[f"{DOMAIN}_token_{username}"]
@@ -946,6 +960,7 @@ async def test_two_users_on_one_server_keep_separate_panels(
         assert f"{DOMAIN}_token_restricted" not in panels
         assert f"{DOMAIN}_token_full" in panels
         assert full.state is ConfigEntryState.LOADED
+        assert hass.states.get(token_sensor(full)).state == "token_full"
 
         assert await hass.config_entries.async_setup(restricted.entry_id)
         await hass.async_block_till_done()
@@ -954,19 +969,51 @@ async def test_two_users_on_one_server_keep_separate_panels(
         assert full.state is ConfigEntryState.LOADED
 
 
-async def test_migration_adds_the_username_to_the_unique_id(hass):
-    """Entries keyed by host alone are rekeyed by host and user."""
+@pytest.mark.parametrize(
+    ("minor_version", "old_unique_id"),
+    [(1, "1_2_3_4"), (2, "1_2_3_4_ha_full")],
+    ids=["host_only", "slugified_host_and_user"],
+)
+async def test_migration_rekeys_by_host_and_user(hass, minor_version, old_unique_id):
+    """Earlier unique_ids are recomputed from the host and username."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_HOST: "1.2.3.4", CONF_USERNAME: "full"},
-        unique_id="1_2_3_4",
-        minor_version=1,
+        data={CONF_HOST: "1.2.3.4", CONF_USERNAME: "ha-full"},
+        unique_id=old_unique_id,
+        minor_version=minor_version,
     )
     entry.add_to_hass(hass)
 
     assert await scrypted.async_migrate_entry(hass, entry)
-    assert entry.unique_id == "1_2_3_4_full"
-    assert entry.minor_version == 2
+    assert entry.unique_id == "1.2.3.4/ha-full"
+    assert entry.minor_version == 3
+
+
+async def test_migration_gives_the_token_sensor_an_entry_specific_id(hass):
+    """The token sensor's host unique_id moves to one per entry."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_HOST: "1.2.3.4", CONF_USERNAME: "full"},
+        unique_id="1_2_3_4_full",
+        minor_version=2,
+    )
+    entry.add_to_hass(hass)
+    registry = er.async_get(hass)
+    token = registry.async_get_or_create(
+        "sensor", DOMAIN, "1.2.3.4", config_entry=entry
+    )
+    camera = registry.async_get_or_create(
+        "camera", DOMAIN, "1.2.3.4", config_entry=entry
+    )
+
+    assert await scrypted.async_migrate_entry(hass, entry)
+
+    migrated = registry.async_get(token.entity_id)
+    assert migrated.unique_id == token_sensor_unique_id(entry.entry_id)
+    # Same entity_id, so dashboards and cards using it keep working.
+    assert migrated.entity_id == token.entity_id
+    # Only the token sensor moves.
+    assert registry.async_get(camera.entity_id).unique_id == "1.2.3.4"
 
 
 async def test_migration_keeps_legacy_entries_without_credentials(hass):
@@ -978,7 +1025,7 @@ async def test_migration_keeps_legacy_entries_without_credentials(hass):
     for entry in (with_host, without_host):
         entry.add_to_hass(hass)
         assert await scrypted.async_migrate_entry(hass, entry)
-        assert entry.minor_version == 2
+        assert entry.minor_version == 3
 
     assert with_host.unique_id == "1_2_3_4"
     assert without_host.unique_id == "legacy"

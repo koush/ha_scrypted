@@ -31,7 +31,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
@@ -48,6 +48,7 @@ from .entity import exposed_device
 from .http import ScryptedView, retrieve_token
 from .hub import ScryptedClient
 from .sdk import get_base_url
+from .sensor import token_sensor_unique_id
 
 
 @dataclass
@@ -254,15 +255,34 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
     if config_entry.version > 1:
         # Downgraded from a future version this one cannot read.
         return False
-    if config_entry.minor_version < 2:
-        # The unique_id was the host alone; it now covers the user too, so
+    if config_entry.minor_version < 3:
+        # The unique_id was the host alone (1), then a slug of host and user
+        # (2) that could merge distinct pairs. Recompute it from the data so
         # the same server can be added once per Scrypted user.
         data = {**config_entry.options, **config_entry.data}
-        unique_id = (
-            entry_unique_id(data) if CONF_HOST in data else config_entry.unique_id
-        )
+        unique_id = config_entry.unique_id
+        if host := data.get(CONF_HOST):
+            unique_id = entry_unique_id(data)
+
+            # The token sensor was keyed by host too, so a second user's
+            # sensor clashed with the first's.
+            @callback
+            def _migrate_token_sensor(
+                entity_entry: er.RegistryEntry,
+            ) -> dict[str, Any] | None:
+                if entity_entry.domain == Platform.SENSOR and (
+                    entity_entry.unique_id == host
+                ):
+                    return {
+                        "new_unique_id": token_sensor_unique_id(config_entry.entry_id)
+                    }
+                return None
+
+            await er.async_migrate_entries(
+                hass, config_entry.entry_id, _migrate_token_sensor
+            )
         hass.config_entries.async_update_entry(
-            config_entry, unique_id=unique_id, minor_version=2
+            config_entry, unique_id=unique_id, minor_version=3
         )
     return True
 

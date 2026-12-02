@@ -1,6 +1,7 @@
 """Config flow for Scrypted integration."""
 
 from typing import Any
+from urllib.parse import quote
 
 from scrypted_sdk import ScryptedDeviceType, ScryptedInterface
 import voluptuous as vol
@@ -144,13 +145,16 @@ def entry_unique_id(data: dict[str, Any]) -> str:
     """Identify an entry by server and Scrypted user.
 
     One server can be added once per user, e.g. a full and a restricted user
-    for different Home Assistant users. Entries from before credentials were
-    stored have no username and stay keyed by host alone.
+    for different Home Assistant users. Host and username are percent-encoded
+    and joined by "/", which neither encoded part can contain, so distinct
+    pairs never share an ID (slugifying merged "ha-full" with "ha_full").
+    Hosts are case-insensitive; usernames are kept as entered. Entries from
+    before credentials were stored have no username and stay keyed by host.
     """
-    host = slugify(data[CONF_HOST])
     if username := data.get(CONF_USERNAME):
-        return f"{host}_{slugify(username)}"
-    return host
+        host = quote(data[CONF_HOST].lower(), safe="")
+        return f"{host}/{quote(username, safe='')}"
+    return slugify(data[CONF_HOST])
 
 
 class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -158,7 +162,8 @@ class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
     # 2: unique_id covers the username as well as the host.
-    MINOR_VERSION = 2
+    # 3: collision-free unique_id encoding; entry-specific token sensor ID.
+    MINOR_VERSION = 3
 
     async def validate_input(self, data: dict[str, Any]) -> bool:
         """Validate that the host is valid."""
