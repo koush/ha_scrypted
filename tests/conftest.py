@@ -131,20 +131,10 @@ def mock_retrieve_token_runtime_error():
 
 
 @pytest.fixture
-def mock_register_lovelace_resource():
-    """Patch _async_register_lovelace_resource."""
+def mock_reconcile_card_resources():
+    """Patch _async_reconcile_card_resources."""
     with patch(
-        "custom_components.scrypted._async_register_lovelace_resource",
-        new_callable=AsyncMock,
-    ) as mock:
-        yield mock
-
-
-@pytest.fixture
-def mock_unregister_lovelace_resource():
-    """Patch _async_unregister_lovelace_resource."""
-    with patch(
-        "custom_components.scrypted._async_unregister_lovelace_resource",
+        "custom_components.scrypted._async_reconcile_card_resources",
         new_callable=AsyncMock,
     ) as mock:
         yield mock
@@ -240,7 +230,7 @@ def mock_scrypted_view():
 
 
 @pytest.fixture
-def mock_panel_lifecycle(mock_unregister_lovelace_resource, mock_forward_entry_setups):
+def mock_panel_lifecycle(mock_reconcile_card_resources, mock_forward_entry_setups):
     """Mock panel registration/unregistration with state tracking for reload tests."""
     registered_panels = []
     removed_panels = []
