@@ -64,8 +64,11 @@ enable_error_code = ["ignore-without-code", "redundant-self", "truthy-iterable"]
 disable_error_code = ["annotation-unchecked", "call-arg"]
 
 [tool.pytest.ini_options]
-addopts = "--cov=custom_components --cov-report=term-missing"
+# -p no:respx lets Home Assistant install its httpx alias before respx loads.
+addopts = "-p no:respx --cov=custom_components --cov-report=term-missing"
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
 testpaths = ["tests"]
 norecursedirs = [".git", "testing_config"]
 
