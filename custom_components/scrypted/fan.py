@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any
 
 from scrypted_sdk import ScryptedInterface
@@ -15,6 +16,10 @@ from homeassistant.components.fan import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util.percentage import (
+    percentage_to_ranged_value,
+    ranged_value_to_percentage,
+)
 
 from .entity import (
     ScryptedDeviceEntity,
@@ -78,6 +83,9 @@ class ScryptedFan(ScryptedDeviceEntity, FanEntity):
         if modes:
             self._attr_preset_modes = list(modes)
             self._attr_supported_features |= FanEntityFeature.PRESET_MODE
+        if not status.get("maxSpeed"):
+            # Without maxSpeed, scrypted's speed is only 0 or 1: an on/off fan.
+            self._attr_speed_count = 1
         self._last_speed: int | None = status.get("speed") or None
 
     @property
@@ -92,11 +100,30 @@ class ScryptedFan(ScryptedDeviceEntity, FanEntity):
     def percentage(self) -> int | None:
         """Return the current speed as a percentage of maxSpeed."""
         speed = self._status.get("speed")
-        return None if speed is None else min(100, round(speed * 100 / self._max_speed))
+        if speed is None:
+            return None
+        # HA's scaling rounds down here and up in async_set_percentage, so a
+        # percentage read from the fan maps back to the same speed.
+        return min(100, ranged_value_to_percentage((1, self._max_speed), speed))
+
+    @property
+    def is_on(self) -> bool | None:
+        """Return whether the fan is running.
+
+        HA's default treats any preset mode as on, but scrypted always
+        reports a mode (Auto or Manual), even for a stopped fan.
+        """
+        status = self._status
+        if "active" in status:
+            return bool(status["active"])
+        speed = status.get("speed")
+        return None if speed is None else speed > 0
 
     @property
     def preset_mode(self) -> str | None:
-        """Return the active fan mode."""
+        """Return the active fan mode when the fan offers preset modes."""
+        if FanEntityFeature.PRESET_MODE not in self.supported_features:
+            return None
         return self._status.get("mode")
 
     @callback
@@ -107,7 +134,8 @@ class ScryptedFan(ScryptedDeviceEntity, FanEntity):
 
     async def async_set_percentage(self, percentage: int) -> None:
         """Scale the percentage to the device speed range and set it."""
-        speed = round(percentage * self._max_speed / 100)
+        # Round up so any non-zero percentage runs the fan; 0 means off.
+        speed = math.ceil(percentage_to_ranged_value((1, self._max_speed), percentage))
         await self._async_device_command("setFan", {"speed": speed})
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:

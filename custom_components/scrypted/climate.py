@@ -90,7 +90,9 @@ class ScryptedThermostat(ScryptedDeviceEntity, ClimateEntity):
     """Thermostat control backed by scrypted TemperatureSetting."""
 
     entity_description: ScryptedClimateDescription
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    # Scrypted's TemperatureSetting is always in Celsius; HA converts for display
+    # and converts service call setpoints back before async_set_temperature.
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
 
     @property
     def _setting(self) -> dict:
@@ -129,25 +131,25 @@ class ScryptedThermostat(ScryptedDeviceEntity, ClimateEntity):
         return ACTIVE_TO_ACTION.get(active) if active is not None else None
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         """Return the single setpoint, or None when the setpoint is a range."""
         setpoint = self._setting.get("setpoint")
         return None if isinstance(setpoint, (list, tuple)) else setpoint
 
     @property
-    def target_temperature_low(self) -> float | None:
+    def native_target_temperature_low(self) -> float | None:
         """Return the lower bound of a ranged setpoint."""
         setpoint = self._setting.get("setpoint")
         return setpoint[0] if isinstance(setpoint, (list, tuple)) else None
 
     @property
-    def target_temperature_high(self) -> float | None:
+    def native_target_temperature_high(self) -> float | None:
         """Return the upper bound of a ranged setpoint."""
         setpoint = self._setting.get("setpoint")
         return setpoint[1] if isinstance(setpoint, (list, tuple)) else None
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Return the Thermometer reading."""
         device = self.device
         return device.temperature if device else None

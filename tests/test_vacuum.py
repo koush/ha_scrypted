@@ -70,3 +70,16 @@ async def test_vacuum_activity_none_when_device_gone(hass, fake_sdk):
         assert entity.activity is None
     finally:
         entry.runtime_data.client.sdk = fake_sdk
+
+
+async def test_vacuum_activity_unknown_when_nothing_reported(
+    hass, fake_sdk, enable_custom_integrations
+):
+    """With neither running nor docked reported, the activity is unknown."""
+    await setup_entry(hass, device_types=TYPES)
+
+    fake_sdk.systemManager.set_property("vac1", "docked", None)
+    fake_sdk.systemManager.set_property("vac1", "running", None)
+    await hass.async_block_till_done()
+
+    assert hass.states.get("vacuum.robo_vac").state == "unknown"

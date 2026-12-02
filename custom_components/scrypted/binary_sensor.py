@@ -79,7 +79,8 @@ BINARY_SENSORS: tuple[ScryptedBinarySensorDescription, ...] = (
         name="Entry open",
         interface="EntrySensor",
         state_property="entryOpen",
-        device_class=BinarySensorDeviceClass.DOOR,
+        # Scrypted's EntrySensor covers doors and windows alike.
+        device_class=BinarySensorDeviceClass.OPENING,
         # entryOpen can be True/False/'jammed'
         value_fn=lambda value: value is True,
     ),
