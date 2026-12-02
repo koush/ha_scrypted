@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant import config_entries
@@ -72,8 +73,52 @@ async def test_user_flow_allows_the_same_server_for_another_user(hass):
         init_result["flow_id"], {**USER_INPUT, CONF_USERNAME: "guest"}
     )
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert result["result"].unique_id == f"{EXAMPLE_HOST}_guest"
+    assert result["result"].unique_id == f"{EXAMPLE_HOST}/guest"
     await hass.async_block_till_done()
+
+
+async def test_user_flow_keeps_similar_usernames_apart(hass):
+    """Usernames that slugify alike are still different users."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={**USER_INPUT, CONF_USERNAME: "ha-full"},
+        unique_id=config_flow.entry_unique_id({**USER_INPUT, CONF_USERNAME: "ha-full"}),
+    ).add_to_hass(hass)
+
+    init_result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        init_result["flow_id"], {**USER_INPUT, CONF_USERNAME: "ha_full"}
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        # Slugified, both of these became "nvr_lan_full".
+        (("nvr", "lan_full"), ("nvr.lan", "full")),
+        (("h", "ha-full"), ("h", "ha_full")),
+        # A separator in either part cannot make two pairs meet.
+        (("a/b", "c"), ("a", "b/c")),
+    ],
+)
+def test_entry_unique_id_never_merges_distinct_pairs(first, second):
+    """Distinct host and user pairs always get distinct unique_ids."""
+
+    def unique_id(host: str, username: str) -> str:
+        return config_flow.entry_unique_id({CONF_HOST: host, CONF_USERNAME: username})
+
+    assert unique_id(*first) != unique_id(*second)
+
+
+def test_entry_unique_id_ignores_host_case():
+    """Hostnames are case-insensitive."""
+    assert config_flow.entry_unique_id(
+        {CONF_HOST: "NVR.lan", CONF_USERNAME: "full"}
+    ) == config_flow.entry_unique_id({CONF_HOST: "nvr.lan", CONF_USERNAME: "full"})
 
 
 async def test_user_flow_aborts_for_the_same_server_and_user(hass):

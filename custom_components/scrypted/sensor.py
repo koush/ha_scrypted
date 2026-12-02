@@ -181,6 +181,14 @@ async def async_setup_entry(
     )
 
 
+def token_sensor_unique_id(entry_id: str) -> str:
+    """Return the token sensor's unique ID, one per entry.
+
+    It was the host, which two Scrypted users on one server share.
+    """
+    return f"{entry_id}_token"
+
+
 class ScryptedTokenSensor(SensorEntity):
     """Representation of a Scrypted token sensor."""
 
@@ -191,7 +199,7 @@ class ScryptedTokenSensor(SensorEntity):
     ) -> None:
         """Initialize a ScryptedTokenSensor entity."""
         self._attr_name = f"{DOMAIN.title()} token: {config_entry.data[CONF_HOST]}"
-        self._attr_unique_id = config_entry.data[CONF_HOST]
+        self._attr_unique_id = token_sensor_unique_id(config_entry.entry_id)
         self._attr_native_value = token
         self._attr_icon = "mdi:shield-key"
         self._attr_should_poll = False
