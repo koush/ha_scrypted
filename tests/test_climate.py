@@ -1,5 +1,7 @@
 """Tests for scrypted thermostats."""
 
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
 from tests.conftest import setup_entry
 
 TYPES = ["Camera", "Doorbell", "Thermostat"]
@@ -126,3 +128,23 @@ async def test_thermostat_range_command(hass, fake_sdk, enable_custom_integratio
         blocking=True,
     )
     device.setTemperature.assert_awaited_with({"setpoint": [18, 25]})
+
+
+async def test_thermostat_converts_to_the_configured_unit(
+    hass, fake_sdk, enable_custom_integrations
+):
+    """Scrypted reports Celsius; HA shows and accepts the system's unit."""
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    await setup_entry(hass, device_types=TYPES)
+    state = hass.states.get("climate.hallway_thermostat")
+    assert state.attributes["temperature"] == 70
+    assert state.attributes["current_temperature"] == 68
+
+    device = fake_sdk.systemManager.getDeviceById("thermo1")
+    await hass.services.async_call(
+        "climate",
+        "set_temperature",
+        {"entity_id": "climate.hallway_thermostat", "temperature": 77},
+        blocking=True,
+    )
+    device.setTemperature.assert_awaited_with({"setpoint": 25})

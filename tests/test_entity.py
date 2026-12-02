@@ -1,12 +1,18 @@
 """Tests for discovery helpers."""
 
 from dataclasses import dataclass
+import importlib
+import importlib.util
+import pkgutil
+import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
-from homeassistant.const import CONF_HOST
+from homeassistant.components.climate import ClimateEntity
+from homeassistant.const import CONF_HOST, UnitOfTemperature
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -372,3 +378,44 @@ async def test_numeric_info_is_registered_as_text(
     assert cam is not None
     for attr, value in expected.items():
         assert getattr(cam, attr) == value
+
+
+DEPRECATED_MEMBER_LOG = "provides the deprecated"
+
+
+def _integration_modules() -> list[str]:
+    """Names of every module in the integration, across all platforms."""
+    return sorted(
+        f"{scrypted.__name__}.{module_info.name}"
+        for module_info in pkgutil.iter_modules(scrypted.__path__)
+    )
+
+
+def test_deprecated_member_check_detects_old_attributes(caplog):
+    """The check below relies on HA logging deprecated members per class."""
+    type(
+        "OldClimate",
+        (ClimateEntity,),
+        {"_attr_temperature_unit": UnitOfTemperature.CELSIUS},
+    )
+
+    assert DEPRECATED_MEMBER_LOG in caplog.text
+
+
+@pytest.mark.parametrize("module_name", _integration_modules())
+def test_entity_classes_use_current_attributes(module_name, caplog):
+    """Regression for #85: no platform provides members HA has deprecated."""
+    # HA checks each entity class once, when it is defined, and migrates it
+    # in place, so subclassing the imported class would hide the problem.
+    # Run the module again into a fresh, unregistered module instead.
+    # Import it normally first so its dependencies are loaded, then let the
+    # fresh copy stand in for it while it runs (dataclasses look it up).
+    importlib.import_module(module_name)
+    spec = importlib.util.find_spec(module_name)
+    assert spec is not None
+    assert spec.loader is not None
+    fresh = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {module_name: fresh}):
+        spec.loader.exec_module(fresh)
+
+    assert DEPRECATED_MEMBER_LOG not in caplog.text
