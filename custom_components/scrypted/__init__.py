@@ -35,6 +35,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
+from .config_flow import entry_unique_id
 from .const import (
     CONF_AUTO_REGISTER_RESOURCES,
     CONF_DEVICE_TYPES,
@@ -245,6 +246,24 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             )
         )
         return False
+    return True
+
+
+async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
+    """Migrate an entry to the current config entry version."""
+    if config_entry.version > 1:
+        # Downgraded from a future version this one cannot read.
+        return False
+    if config_entry.minor_version < 2:
+        # The unique_id was the host alone; it now covers the user too, so
+        # the same server can be added once per Scrypted user.
+        data = {**config_entry.options, **config_entry.data}
+        unique_id = (
+            entry_unique_id(data) if CONF_HOST in data else config_entry.unique_id
+        )
+        hass.config_entries.async_update_entry(
+            config_entry, unique_id=unique_id, minor_version=2
+        )
     return True
 
 

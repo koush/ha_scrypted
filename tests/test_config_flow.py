@@ -57,6 +57,43 @@ async def test_user_flow_creates_entry(hass):
     await hass.async_block_till_done()
 
 
+async def test_user_flow_allows_the_same_server_for_another_user(hass):
+    """Regression for #20: a second Scrypted user on the same server."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        data=USER_INPUT,
+        unique_id=config_flow.entry_unique_id(USER_INPUT),
+    ).add_to_hass(hass)
+
+    init_result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        init_result["flow_id"], {**USER_INPUT, CONF_USERNAME: "guest"}
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == f"{EXAMPLE_HOST}_guest"
+    await hass.async_block_till_done()
+
+
+async def test_user_flow_aborts_for_the_same_server_and_user(hass):
+    """The same server and user can only be added once."""
+    MockConfigEntry(
+        domain=DOMAIN,
+        data=USER_INPUT,
+        unique_id=config_flow.entry_unique_id(USER_INPUT),
+    ).add_to_hass(hass)
+
+    init_result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        init_result["flow_id"], USER_INPUT
+    )
+    assert result["type"] == FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
 async def test_user_flow_invalid_credentials_shows_error(
     hass, mock_retrieve_token_error
 ):
@@ -158,8 +195,8 @@ async def test_reauth_duplicate_host_sets_error(hass):
     current = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: "current"})
     existing = MockConfigEntry(
         domain=DOMAIN,
-        data={CONF_HOST: EXAMPLE_HOST},
-        unique_id=EXAMPLE_HOST,
+        data={CONF_HOST: EXAMPLE_HOST, CONF_USERNAME: USERNAME},
+        unique_id=config_flow.entry_unique_id(CREDENTIALS_INPUT),
     )
     current.add_to_hass(hass)
     existing.add_to_hass(hass)
@@ -176,7 +213,7 @@ async def test_reauth_duplicate_host_sets_error(hass):
         init_result["flow_id"], CREDENTIALS_INPUT
     )
     assert result["type"] == FlowResultType.FORM
-    assert result["errors"][CONF_NAME] == "already_configured"
+    assert result["errors"]["base"] == "already_configured"
 
 
 async def test_options_flow_updates_entry(hass):
