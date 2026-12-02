@@ -140,9 +140,7 @@ async def test_fan_turn_on_remembers_speed_from_push_update(hass, fake_sdk):
     device.setFan.assert_awaited_with({"speed": 3})
 
 
-async def test_stopped_fan_is_off_despite_reporting_a_mode(
-    hass, fake_sdk, enable_custom_integrations
-):
+async def test_stopped_fan_is_off_despite_reporting_a_mode(hass, fake_sdk):
     """Scrypted always reports a mode, so a mode alone must not mean on."""
     await setup_entry(hass, device_types=TYPES)
 
@@ -169,9 +167,7 @@ async def test_stopped_fan_is_off_despite_reporting_a_mode(
     assert hass.states.get("fan.attic_fan").attributes["percentage"] is None
 
 
-async def test_fan_without_max_speed_is_on_off(
-    hass, fake_sdk, system_state, enable_custom_integrations
-):
+async def test_fan_without_max_speed_is_on_off(hass, fake_sdk, system_state):
     """Without maxSpeed, speed is 0 or 1, so any non-zero percentage runs it."""
     system_state["fan1"]["fan"] = {"value": {"speed": 1, "mode": "Manual"}}
     await setup_entry(hass, device_types=TYPES)
@@ -192,9 +188,7 @@ async def test_fan_without_max_speed_is_on_off(
     device.setFan.assert_awaited_with({"speed": 1})
 
 
-async def test_three_speed_fan_percentage_round_trips(
-    hass, fake_sdk, system_state, enable_custom_integrations
-):
+async def test_three_speed_fan_percentage_round_trips(hass, fake_sdk, system_state):
     """A percentage read from the fan must map back to the same speed."""
     system_state["fan1"]["fan"] = {
         "value": {"active": True, "speed": 2, "maxSpeed": 3, "mode": "Manual"}

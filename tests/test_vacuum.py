@@ -72,9 +72,7 @@ async def test_vacuum_activity_none_when_device_gone(hass, fake_sdk):
         entry.runtime_data.client.sdk = fake_sdk
 
 
-async def test_vacuum_activity_unknown_when_nothing_reported(
-    hass, fake_sdk, enable_custom_integrations
-):
+async def test_vacuum_activity_unknown_when_nothing_reported(hass, fake_sdk):
     """With neither running nor docked reported, the activity is unknown."""
     await setup_entry(hass, device_types=TYPES)
 
