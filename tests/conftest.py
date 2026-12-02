@@ -44,12 +44,6 @@ def login_error_not_logged_in_fixture() -> dict:
     return load_fixture("login_error_not_logged_in.json")
 
 
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    """Allow loading this custom integration in tests."""
-    yield
-
-
 # ---------------------------------------------------------------------------
 # retrieve_token patching
 # ---------------------------------------------------------------------------
