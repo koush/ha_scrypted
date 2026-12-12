@@ -233,6 +233,11 @@ class ScryptedIntercom(ScryptedDeviceEntity, MediaPlayerEntity):
             if self._completion_task is task:
                 self._completion_task = None
 
+    async def async_added_to_hass(self) -> None:
+        """Reset the removal guard when the entity is added."""
+        self._removed = False
+        await super().async_added_to_hass()
+
     async def async_will_remove_from_hass(self) -> None:
         """Cancel and drain duration work before removing the speaker."""
         self._removed = True

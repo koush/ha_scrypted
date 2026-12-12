@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, call, patch
 import pytest
 
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 
 from custom_components.scrypted import media_player
 from custom_components.scrypted.media_player import _run_probe
@@ -74,6 +75,38 @@ async def test_play_media_url_starts_intercom(hass, fake_sdk):
     )
     assert device.stopIntercom.await_count == 2
     assert hass.states.get("media_player.doorbell_speaker").state == "idle"
+
+
+async def test_play_media_after_entity_is_readded_on_rename(hass, fake_sdk):
+    """A registry rename removes and re-adds the same intercom instance."""
+    await setup_entry(hass)
+    original_id = "media_player.doorbell_speaker"
+    renamed_id = "media_player.front_door_speaker"
+    component = hass.data["media_player"]
+    entity = component.get_entity(original_id)
+    assert entity is not None
+
+    er.async_get(hass).async_update_entity(original_id, new_entity_id=renamed_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(original_id) is None
+    assert component.get_entity(renamed_id) is entity
+    await hass.services.async_call(
+        "media_player",
+        "play_media",
+        {
+            "entity_id": renamed_id,
+            "media_content_type": "music",
+            "media_content_id": "http://example.test/announcement.mp3",
+        },
+        blocking=True,
+    )
+
+    device = fake_sdk.systemManager.getDeviceById("bell1")
+    device.startIntercom.assert_awaited_once_with(
+        fake_sdk.mediaManager.createFFmpegMediaObject.return_value
+    )
+    assert hass.states.get(renamed_id).state == "playing"
 
 
 async def test_play_media_resolves_media_source(hass, fake_sdk):
