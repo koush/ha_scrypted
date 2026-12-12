@@ -79,6 +79,11 @@ Playback can proceed even if Home Assistant cannot determine the duration.
 The speaker stays playing until stopped or replaced in that case. The idle
 transition is an estimate based on the media duration.
 
+Each Home Assistant playback request resets the intercom before starting
+audio. This clears residual state after Apple Home intercom use on affected
+cameras. A reset can also interrupt an active intercom conversation in
+another app.
+
 ## Development
 
 ### Using Dev Container (Recommended)

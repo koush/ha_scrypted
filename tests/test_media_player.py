@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
 
@@ -33,6 +33,10 @@ async def test_intercom_media_player_created(hass, fake_sdk):
 async def test_play_media_url_starts_intercom(hass, fake_sdk):
     """Play media url starts intercom."""
     await setup_entry(hass)
+    device = fake_sdk.systemManager.getDeviceById("bell1")
+    intercom = Mock()
+    intercom.attach_mock(device.stopIntercom, "stop")
+    intercom.attach_mock(device.startIntercom, "start")
     await hass.services.async_call(
         "media_player",
         "play_media",
@@ -56,10 +60,10 @@ async def test_play_media_url_starts_intercom(hass, fake_sdk):
             ]
         }
     )
-    device = fake_sdk.systemManager.getDeviceById("bell1")
-    device.startIntercom.assert_awaited_once_with(
-        fake_sdk.mediaManager.createFFmpegMediaObject.return_value
-    )
+    assert intercom.mock_calls == [
+        call.stop(),
+        call.start(fake_sdk.mediaManager.createFFmpegMediaObject.return_value),
+    ]
     assert hass.states.get("media_player.doorbell_speaker").state == "playing"
 
     await hass.services.async_call(
@@ -68,7 +72,7 @@ async def test_play_media_url_starts_intercom(hass, fake_sdk):
         {"entity_id": "media_player.doorbell_speaker"},
         blocking=True,
     )
-    device.stopIntercom.assert_awaited()
+    assert device.stopIntercom.await_count == 2
     assert hass.states.get("media_player.doorbell_speaker").state == "idle"
 
 
@@ -278,10 +282,10 @@ async def test_tts_completion_is_estimated_without_stopping_intercom(
     state = hass.states.get(entity_id)
     assert state.state == "idle"
     assert "media_duration" not in state.attributes
-    device.stopIntercom.assert_not_awaited()
+    device.stopIntercom.assert_awaited_once()
 
 
-@pytest.mark.parametrize("failure", ["prepare", "start", "manual_stop"])
+@pytest.mark.parametrize("failure", ["prepare", "reset", "manual_stop"])
 async def test_failed_replacement_preserves_existing_tracker(
     hass, fake_sdk, mock_probe, failure
 ):
@@ -294,8 +298,6 @@ async def test_failed_replacement_preserves_existing_tracker(
     tracker = entity._completion_task
     if failure == "prepare":
         fake_sdk.mediaManager.createFFmpegMediaObject.side_effect = RuntimeError("prep")
-    elif failure == "start":
-        device.startIntercom.side_effect = RuntimeError("start")
     else:
         device.stopIntercom.side_effect = RuntimeError("stop")
     with pytest.raises(RuntimeError):
@@ -309,6 +311,23 @@ async def test_failed_replacement_preserves_existing_tracker(
     await entity.async_media_stop()
     await asyncio.wait((tracker,))
     assert tracker.cancelled()
+    assert entity.state == "idle"
+
+
+async def test_failed_start_after_reset_leaves_speaker_idle(hass, fake_sdk, mock_probe):
+    """Clear old playback once reset succeeds even if the replacement fails."""
+    await setup_entry(hass)
+    entity = hass.data["media_player"].get_entity("media_player.doorbell_speaker")
+    device = fake_sdk.systemManager.getDeviceById("bell1")
+    mock_probe.return_value = "60"
+    await entity.async_play_media("music", "http://example.test/old.mp3")
+    tracker = entity._completion_task
+    device.startIntercom.side_effect = RuntimeError("start")
+    with pytest.raises(RuntimeError, match="start"):
+        await entity.async_play_media("music", "http://example.test/new.mp3")
+    await asyncio.wait((tracker,))
+    assert tracker.cancelled()
+    assert entity._completion_task is None
     assert entity.state == "idle"
 
 
@@ -342,7 +361,7 @@ async def test_replacement_and_unload_cancel_probes(hass, mock_probe):
     assert entity._completion_task is None
 
 
-@pytest.mark.parametrize("during", ["prepare", "start", "stop"])
+@pytest.mark.parametrize("during", ["prepare", "reset", "start", "stop"])
 async def test_no_playback_state_updates_after_removal(hass, fake_sdk, during):
     """Allow unload during a request without starting new background work."""
     entry = await setup_entry(hass)
@@ -375,7 +394,7 @@ async def test_no_playback_state_updates_after_removal(hass, fake_sdk, during):
         await task
     await entity.async_play_media("music", "http://example.test/announcement.mp3")
     await entity.async_media_stop()
-    if during == "prepare":
+    if during in ("prepare", "reset"):
         device.startIntercom.assert_not_awaited()
     assert entity._completion_task is None
     assert hass.states.get(entity.entity_id) is unloaded_state

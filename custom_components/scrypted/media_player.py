@@ -286,11 +286,20 @@ class ScryptedIntercom(ScryptedDeviceEntity, MediaPlayerEntity):
         )
         if self._removed:
             return
+
+        # Clear residual intercom state from other clients before starting a new
+        # session. Scrypted's stop call can also interrupt an active session.
+        await device.stopIntercom()
+        if self._removed:
+            return
+        self._cancel_completion()
+        if self._attr_state == MediaPlayerState.PLAYING:
+            self._set_idle()
+
         await device.startIntercom(media_object)
         if self._removed:
             return
 
-        self._cancel_completion()
         started = asyncio.get_running_loop().time()
         self._attr_state = MediaPlayerState.PLAYING
         self._attr_media_duration = None
