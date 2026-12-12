@@ -479,7 +479,7 @@ class FakeSDK:
             convertMediaObjectToJSON=AsyncMock(
                 return_value={"url": "rtsp://localhost:34567/stream"}
             ),
-            createMediaObjectFromUrl=AsyncMock(return_value=object()),
+            createFFmpegMediaObject=AsyncMock(return_value=object()),
             convertMediaObjectToUrl=AsyncMock(
                 return_value="https://scrypted.local:10443/endpoint/@scrypted/nvr/converted"
             ),

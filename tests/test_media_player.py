@@ -33,11 +33,23 @@ async def test_play_media_url_starts_intercom(hass, fake_sdk):
         },
         blocking=True,
     )
-    fake_sdk.mediaManager.createMediaObjectFromUrl.assert_awaited_with(
-        "http://example/announcement.mp3"
+    fake_sdk.mediaManager.createFFmpegMediaObject.assert_awaited_once_with(
+        {
+            "inputArguments": [
+                "-analyzeduration",
+                "0",
+                "-re",
+                "-i",
+                "http://example/announcement.mp3",
+                "-af",
+                "arealtime",
+            ]
+        }
     )
     device = fake_sdk.systemManager.getDeviceById("bell1")
-    device.startIntercom.assert_awaited()
+    device.startIntercom.assert_awaited_once_with(
+        fake_sdk.mediaManager.createFFmpegMediaObject.return_value
+    )
     assert hass.states.get("media_player.doorbell_speaker").state == "playing"
 
     await hass.services.async_call(
@@ -69,7 +81,10 @@ async def test_play_media_resolves_media_source(hass, fake_sdk):
             },
             blocking=True,
         )
-    url = fake_sdk.mediaManager.createMediaObjectFromUrl.await_args.args[0]
+    arguments = fake_sdk.mediaManager.createFFmpegMediaObject.await_args.args[0][
+        "inputArguments"
+    ]
+    url = arguments[arguments.index("-i") + 1]
     # relative URL is made absolute (and auth-signed) for the scrypted server
     assert "/local/tts.mp3" in url
     assert url.startswith("http")

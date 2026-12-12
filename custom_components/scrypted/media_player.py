@@ -85,8 +85,19 @@ class ScryptedIntercom(ScryptedDeviceEntity, MediaPlayerEntity):
             media_id = play_item.url
         # The scrypted server fetches the URL itself, so it must be absolute.
         media_id = async_process_play_media_url(self.hass, media_id)
-        media_object = await self.client.sdk.mediaManager.createMediaObjectFromUrl(
-            media_id
+        media_object = await self.client.sdk.mediaManager.createFFmpegMediaObject(
+            {
+                # Pace the output as well as the input to avoid clipping initial audio.
+                "inputArguments": [
+                    "-analyzeduration",
+                    "0",
+                    "-re",
+                    "-i",
+                    media_id,
+                    "-af",
+                    "arealtime",
+                ],
+            }
         )
         await device.startIntercom(media_object)
         self._attr_state = MediaPlayerState.PLAYING
