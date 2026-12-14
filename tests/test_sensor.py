@@ -6,39 +6,28 @@ from types import SimpleNamespace
 
 from pytest_homeassistant.common import MockConfigEntry
 
-from homeassistant.const import CONF_HOST
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.scrypted import ScryptedRuntimeData, sensor
 from custom_components.scrypted.const import DOMAIN
 from custom_components.scrypted.sensor import SENSORS, ScryptedSensor
 from tests.conftest import setup_entry
-from tests.const import EXAMPLE_HOST
 
 
-def test_sensor_attributes():
-    """Test case for test_sensor_attributes."""
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: EXAMPLE_HOST})
-    entity = sensor.ScryptedTokenSensor(entry, "token")
-    assert entity.name == f"Scrypted token: {EXAMPLE_HOST}"
-    assert entity.native_value == "token"
-    assert entity.extra_state_attributes[CONF_HOST] == EXAMPLE_HOST
+def test_token_sensor_unique_id():
+    """The retired token sensor's ID is still known, so setup can remove it."""
+    assert sensor.token_sensor_unique_id("abc") == "abc_token"
 
 
-async def test_async_setup_entry_adds_token_sensor(hass):
-    """Test case for test_async_setup_entry_adds_token_sensor."""
-    entry = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: EXAMPLE_HOST})
-    entry.add_to_hass(hass)
-    entry.runtime_data = SimpleNamespace(client=None)
-    hass.data.setdefault(DOMAIN, {})["token"] = entry
-    added = []
+async def test_no_token_sensor(hass, fake_sdk):
+    """The Scrypted token is not published as an entity."""
+    await setup_entry(hass)
 
-    def _add_entities(entities):
-        added.extend(entities)
-
-    await sensor.async_setup_entry(hass, entry, _add_entities)
-    assert len(added) == 1
-    assert added[0].native_value == "token"
+    assert not [
+        state
+        for state in hass.states.async_all("sensor")
+        if "token" in state.entity_id or state.state == "token"
+    ]
 
 
 async def test_device_sensors_created(hass, fake_sdk):

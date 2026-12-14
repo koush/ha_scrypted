@@ -9,6 +9,7 @@ from scrypted_sdk import ScryptedInterface, ScryptedMimeTypes
 from yarl import URL
 
 from homeassistant.components.camera import DynamicStreamSettings
+from homeassistant.components.http.auth import async_sign_path
 from homeassistant.components.media_player import BrowseError, MediaClass
 from homeassistant.components.media_source import (
     BrowseMediaSource,
@@ -32,6 +33,8 @@ from .entity import device_matches
 _LOGGER = logging.getLogger(__name__)
 
 DAYS_SHOWN = 7
+# Thumbnails load as plain <img> requests; a signed path authenticates them.
+THUMBNAIL_URL_EXPIRY = timedelta(hours=1)
 DAY_FORMAT = "%Y-%m-%d"
 
 
@@ -49,25 +52,14 @@ def _loaded_entries(hass: HomeAssistant) -> list[ConfigEntry]:
     ]
 
 
-def _entry_token(hass: HomeAssistant, entry_id: str) -> str:
-    """Ingress token for a loaded entry (async_setup_entry registers it before load completes)."""
-    token = next(
-        (
-            token
-            for token, entry in hass.data[DOMAIN].items()
-            if entry.entry_id == entry_id
-        ),
-        None,
-    )
-    if token is None:
-        raise BrowseError(f"Scrypted entry {entry_id} has no ingress token")
-    return token
+def _proxy_url(entry_id: str, href: str) -> str:
+    """Rewrite a scrypted href to the integration's streaming proxy.
 
-
-def _proxy_url(token: str, href: str) -> str:
-    """Rewrite a scrypted href to the integration's streaming proxy."""
+    The proxy needs Home Assistant auth. Home Assistant signs a resolved
+    media URL itself; thumbnails are signed by the caller.
+    """
     path_qs = URL(href).raw_path_qs
-    return f"/api/scrypted/{token}/{path_qs.lstrip('/')}"
+    return f"/api/{DOMAIN}/{entry_id}/{path_qs.lstrip('/')}"
 
 
 def _clip_title(clip: dict) -> str:
@@ -118,10 +110,9 @@ class ScryptedMediaSource(MediaSource):
         clip = next((c for c in clips if c.get("id") == clip_id), None)
         if clip is None:
             raise Unresolvable(f"Clip {clip_id} not found")
-        token = _entry_token(self.hass, entry_id)
         href = _resource_href(clip, "video")
         if href:
-            return PlayMedia(_proxy_url(token, href), "video/mp4")
+            return PlayMedia(_proxy_url(entry_id, href), "video/mp4")
         client = entry.runtime_data.client
         device = client.sdk.systemManager.getDeviceById(device_id)
         # NVR clips carry videoId; fall back to the clip id, which scrypted
@@ -231,7 +222,6 @@ class ScryptedMediaSource(MediaSource):
         self, entry: ConfigEntry, device_id: str, day_id: str
     ) -> BrowseMediaSource:
         clips = await self._day_clips(entry, device_id, day_id)
-        token = _entry_token(self.hass, entry.entry_id)
         children = []
         for clip in sorted(
             (c for c in clips if c.get("startTime") is not None and c.get("id")),
@@ -249,7 +239,13 @@ class ScryptedMediaSource(MediaSource):
                     can_play=True,
                     can_expand=False,
                     thumbnail=(
-                        _proxy_url(token, thumbnail_href) if thumbnail_href else None
+                        async_sign_path(
+                            self.hass,
+                            _proxy_url(entry.entry_id, thumbnail_href),
+                            THUMBNAIL_URL_EXPIRY,
+                        )
+                        if thumbnail_href
+                        else None
                     ),
                 )
             )
