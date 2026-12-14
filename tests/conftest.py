@@ -12,13 +12,19 @@ from aiohttp import ClientConnectorError, web
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
 
+from homeassistant.components.http import KEY_AUTHENTICATED
+
 from custom_components.scrypted import http, hub
 from custom_components.scrypted.const import (
+    CARDS_JS_FILENAME,
     CONF_AUTO_REGISTER_RESOURCES,
     CONF_DEVICE_TYPES,
     CONF_ENABLE_ENTITIES,
     CONF_SCRYPTED_NVR,
     DOMAIN,
+    ENTRYPOINT_JS_FILENAME,
+    LIT_CORE_FILENAME,
+    SESSION_JS_FILENAME,
 )
 
 # ---------------------------------------------------------------------------
@@ -273,6 +279,9 @@ def mock_web_request():
         peername: tuple | None = ("192.168.1.50", 12345),
         host: str = "localhost:8123",
         scheme: str = "https",
+        authenticated: bool = True,
+        cookies: dict | None = None,
+        query: dict | None = None,
     ) -> MagicMock:
         mock_request = MagicMock(spec=web.Request)
         mock_request.headers = headers or {}
@@ -282,6 +291,10 @@ def mock_web_request():
         mock_request.host = host
         mock_request.url = MagicMock()
         mock_request.url.scheme = scheme
+        request_data = {KEY_AUTHENTICATED: authenticated}
+        mock_request.get = request_data.get
+        mock_request.cookies = cookies or {}
+        mock_request.query = query or {}
         return mock_request
 
     return _create_request
@@ -294,7 +307,13 @@ def mock_aiohttp_session():
 
 
 @pytest.fixture
-async def scrypted_view(hass, mock_aiohttp_session):
+def proxy_sessions():
+    """Create the proxy's session store."""
+    return http.ScryptedSessions()
+
+
+@pytest.fixture
+async def scrypted_view(hass, mock_aiohttp_session, proxy_sessions):
     """Create a ScryptedView instance with mocked file loading."""
     hass.data[DOMAIN] = {}
 
@@ -306,14 +325,20 @@ async def scrypted_view(hass, mock_aiohttp_session):
         ),
         patch("custom_components.scrypted.http.ScryptedView.load_files") as mock_load,
     ):
-        view = http.ScryptedView(hass, mock_aiohttp_session)
+        view = http.ScryptedView(hass, mock_aiohttp_session, proxy_sessions)
     # Set up futures with test content
-    view.lit_core = asyncio.Future()
-    view.lit_core.set_result("lit-core-content")
-    view.entrypoint_js = asyncio.Future()
-    view.entrypoint_js.set_result("__DOMAIN__ __TOKEN__ js-content")
+    contents = {
+        LIT_CORE_FILENAME: "lit-core-content",
+        ENTRYPOINT_JS_FILENAME: "__DOMAIN__ js-content",
+        SESSION_JS_FILENAME: "__DOMAIN___session session-content",
+        CARDS_JS_FILENAME: "cards-content",
+    }
+    for filename, future in view._public_files.items():
+        future.set_result(contents[filename])
     view.entrypoint_html = asyncio.Future()
-    view.entrypoint_html.set_result("__DOMAIN__ __TOKEN__ core html-content")
+    view.entrypoint_html.set_result(
+        "__DOMAIN__ /api/__DOMAIN__/__ENTRY_ID__/ __UI__ html-content"
+    )
     mock_load.assert_called_once()
     return view
 

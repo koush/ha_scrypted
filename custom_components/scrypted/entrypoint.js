@@ -3,6 +3,7 @@ import {
     html,
     css,
 } from "./lit-core.min.js";
+import { ensureSession } from "./session.js";
 
 // mdi:menu. Inlined so the toggle never depends on another element being
 // registered by the time this panel loads.
@@ -14,7 +15,34 @@ class ExamplePanel extends LitElement {
             hass: { type: Object },
             narrow: { type: Boolean },
             panel: { type: Object },
+            _hasSession: { state: true },
         };
+    }
+
+    updated(changedProperties) {
+        super.updated(changedProperties);
+        /* The iframe's requests go through the proxy, which needs this
+           browser to hold a session first. */
+        if (
+            this.hass &&
+            !this._hasSession &&
+            !this._sessionPending &&
+            // hass changes with every state change; don't retry on each one.
+            Date.now() - (this._sessionFailedAt ?? 0) > 10000
+        ) {
+            this._sessionPending = true;
+            ensureSession(this.hass)
+                .then(() => {
+                    this._hasSession = true;
+                })
+                .catch((err) => {
+                    this._sessionFailedAt = Date.now();
+                    console.error("Scrypted: could not start a proxy session", err);
+                })
+                .finally(() => {
+                    this._sessionPending = false;
+                });
+        }
     }
 
     render() {
@@ -38,7 +66,7 @@ class ExamplePanel extends LitElement {
                 ` : ""}
             </div>
             <div style="flex: 1; position: relative;">
-                ${this._iframeUrl ? html`
+                ${this._hasSession && this._iframeUrl ? html`
                     <iframe
                         title="Scrypted"
                         src=${this._iframeUrl}

@@ -32,13 +32,14 @@ from homeassistant.const import (
     Platform,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .config_flow import entry_unique_id
 from .const import (
+    CARDS_JS_FILENAME,
     CONF_AUTO_REGISTER_RESOURCES,
     CONF_DEVICE_TYPES,
     CONF_ENABLE_ENTITIES,
@@ -47,7 +48,7 @@ from .const import (
     DOMAIN,
 )
 from .entity import exposed_device
-from .http import ScryptedView, retrieve_token
+from .http import ScryptedSessions, ScryptedSessionView, ScryptedView, retrieve_token
 from .hub import ScryptedClient
 from .sdk import get_base_url
 from .sensor import token_sensor_unique_id
@@ -87,6 +88,11 @@ _LOGGER = logging.getLogger(__name__)
 _RESOURCE_LOCK = f"{DOMAIN}_lovelace_resources_lock"
 # Any entry's copy of the NVR cards, as _get_card_resource_definitions builds it.
 _CARD_RESOURCE_URL = re.compile(
+    rf"^/api/{DOMAIN}/(?P<entry_id>[^/]+)/{re.escape(CARDS_JS_FILENAME)}$"
+)
+# The cards as registered before the proxy was keyed by entry: the script and
+# stylesheet directly, under a URL holding the entry's Scrypted token.
+_LEGACY_CARD_RESOURCE_URL = re.compile(
     rf"^/api/{DOMAIN}/(?P<token>[^/]+)"
     r"/endpoint/@scrypted/nvr/assets/web-components\.(?P<ext>js|css)$"
 )
@@ -98,13 +104,13 @@ _OPTION_DEFAULTS = {
 }
 
 
-def _get_card_resource_definitions(token: str) -> list[tuple[str, str]]:
-    """Return the Lovelace resources that power the Scrypted cards."""
-    base_url = f"/api/{DOMAIN}/{token}/endpoint/@scrypted/nvr/assets/web-components"
-    return [
-        ("module", f"{base_url}.js"),
-        ("css", f"{base_url}.css"),
-    ]
+def _get_card_resource_definitions(entry_id: str) -> list[tuple[str, str]]:
+    """Return the Lovelace resources that power the Scrypted cards.
+
+    One module: it loads the cards' script and stylesheet once the browser
+    holds a proxy session (see nvr-cards.js).
+    """
+    return [("module", f"/api/{DOMAIN}/{entry_id}/{CARDS_JS_FILENAME}")]
 
 
 def _resource_lock(hass: HomeAssistant) -> asyncio.Lock:
@@ -133,13 +139,13 @@ async def _async_reconcile_card_resources(hass: HomeAssistant) -> None:
 
     The NVR cards script defines its custom elements without checking whether
     they exist, and a page can define each element only once, so a second
-    copy under another entry's token throws in the browser. Rather than track
+    copy under another entry's URL throws in the browser. Rather than track
     which entry added what (lost on restart, and racy while entries set up and
     unload concurrently), derive the wanted state from what is stored and
-    which tokens are live, and fix whatever differs. Running it in any order,
+    which entries are live, and fix whatever differs. Running it in any order,
     any number of times, ends in the same state.
 
-    Live tokens are those in hass.data[DOMAIN]: added during setup before
+    Live entries are those in hass.data[DOMAIN]: added during setup before
     this runs, removed during unload before this runs.
     """
     async with _resource_lock(hass):
@@ -148,88 +154,164 @@ async def _async_reconcile_card_resources(hass: HomeAssistant) -> None:
 
         entries: dict[str, ConfigEntry] = hass.data.get(DOMAIN, {})
         managing = [
-            token
-            for token, entry in entries.items()
+            entry_id
+            for entry_id, entry in entries.items()
             if entry.options.get(CONF_AUTO_REGISTER_RESOURCES)
         ]
-        found: dict[str, list[tuple[dict, str]]] = {"js": [], "css": []}
+        # Copies of the cards module, by the entry serving them. Legacy
+        # copies count too, so a live one is moved rather than duplicated;
+        # by now _async_migrate_legacy_card_resources has moved those of
+        # live entries, and what is left is orphaned.
+        copies: list[tuple[dict, str | None]] = []
         for item in resources.async_items():
             if match := _CARD_RESOURCE_URL.match(item[CONF_URL]):
-                found[match["ext"]].append((item, match["token"]))
+                copies.append((item, match["entry_id"]))
+            elif _LEGACY_CARD_RESOURCE_URL.match(item[CONF_URL]):
+                copies.append((item, None))
 
         # Keep a live copy where there is one (including a manually added
         # one), so cards don't move between users needlessly; otherwise use
         # an entry that registers resources. With neither, the copies left
-        # point at tokens nothing serves.
+        # point at entries nothing serves.
         owner = next(
-            (
-                token
-                for copies in found.values()
-                for _, token in copies
-                if token in entries
-            ),
+            (entry_id for _, entry_id in copies if entry_id in entries),
             managing[0] if managing else None,
         )
 
         if isinstance(resources, ResourceYAMLCollection):
             if owner is not None and not any(
-                token == owner for copies in found.values() for _, token in copies
+                entry_id == owner for _, entry_id in copies
             ):
                 _LOGGER.warning(
                     "Scrypted Lovelace resources can't automatically be registered "
                     "because this Home Assistant instance manages resources via "
                     "YAML. Please register the following resources manually:\n%s",
-                    "\n".join(
-                        f"  - url: {url}\n    type: {resource_type}"
-                        for resource_type, url in _get_card_resource_definitions(owner)
-                    ),
+                    _format_yaml_resources(owner),
                 )
             return
 
-        wanted = dict(
-            zip(("js", "css"), _get_card_resource_definitions(owner), strict=True)
-            if owner is not None
-            else ()
-        )
-        for ext, copies in found.items():
-            keep = None
-            if ext in wanted:
-                keep = next(
-                    (item for item, token in copies if token == owner),
-                    copies[0][0] if copies else None,
+        keep = None
+        if owner is not None:
+            keep = next(
+                (item for item, entry_id in copies if entry_id == owner),
+                copies[0][0] if copies else None,
+            )
+            ((resource_type, url),) = _get_card_resource_definitions(owner)
+            if keep is None:
+                data = await resources.async_create_item(
+                    {CONF_RESOURCE_TYPE_WS: resource_type, CONF_URL: url}
                 )
-                resource_type, url = wanted[ext]
-                if keep is None:
-                    data = await resources.async_create_item(
-                        {CONF_RESOURCE_TYPE_WS: resource_type, CONF_URL: url}
-                    )
-                    _LOGGER.debug(
-                        "Registered Scrypted Lovelace resource %s (ID %s)",
-                        url,
-                        data.get(CONF_ID),
-                    )
-                elif keep[CONF_URL] != url:
-                    await resources.async_update_item(keep[CONF_ID], {CONF_URL: url})
-                    _LOGGER.debug(
-                        "Moved Scrypted Lovelace resource (ID %s) to %s",
-                        keep[CONF_ID],
-                        url,
-                    )
-            for item, _ in copies:
-                if item is not keep:
-                    await resources.async_delete_item(item[CONF_ID])
-                    _LOGGER.debug(
-                        "Removed duplicate or orphaned Scrypted Lovelace "
-                        "resource %s (ID %s)",
-                        item[CONF_URL],
-                        item[CONF_ID],
-                    )
+                _LOGGER.debug(
+                    "Registered Scrypted Lovelace resource %s (ID %s)",
+                    url,
+                    data.get(CONF_ID),
+                )
+            elif keep[CONF_URL] != url:
+                await resources.async_update_item(
+                    keep[CONF_ID], {CONF_RESOURCE_TYPE_WS: resource_type, CONF_URL: url}
+                )
+                _LOGGER.debug(
+                    "Moved Scrypted Lovelace resource (ID %s) to %s",
+                    keep[CONF_ID],
+                    url,
+                )
+        for item, _ in copies:
+            if item is not keep:
+                await resources.async_delete_item(item[CONF_ID])
+                # Not the URL: a legacy one holds a Scrypted token.
+                _LOGGER.debug(
+                    "Removed duplicate or orphaned Scrypted Lovelace resource (ID %s)",
+                    item[CONF_ID],
+                )
+
+
+def _format_yaml_resources(entry_id: str) -> str:
+    """Return the card resources as configuration.yaml lines."""
+    return "\n".join(
+        f"  - url: {url}\n    type: {resource_type}"
+        for resource_type, url in _get_card_resource_definitions(entry_id)
+    )
+
+
+async def _async_migrate_legacy_card_resources(
+    hass: HomeAssistant, entry: ConfigEntry, token: str
+) -> None:
+    """Move this entry's cards off the URLs that held its Scrypted token.
+
+    Runs for every entry, managing resources or not: a hand-registered copy
+    holds the token just the same. The script becomes the cards module and
+    the stylesheet goes, as the module loads it.
+    """
+    async with _resource_lock(hass):
+        if (resources := await _async_get_resources(hass)) is None:
+            return
+        legacy = [
+            (item, match["ext"])
+            for item in resources.async_items()
+            if (match := _LEGACY_CARD_RESOURCE_URL.match(item[CONF_URL]))
+            and match["token"] == token
+        ]
+        if not legacy:
+            return
+        if isinstance(resources, ResourceYAMLCollection):
+            _LOGGER.warning(
+                "The Scrypted card resources in your Lovelace YAML include the "
+                "Scrypted login token for %s, which is no longer used. Replace "
+                "them with:\n%s\nthen change that Scrypted user's password, "
+                "which issues a new token",
+                entry.title,
+                _format_yaml_resources(entry.entry_id),
+            )
+            return
+        ((resource_type, url),) = _get_card_resource_definitions(entry.entry_id)
+        moved = False
+        for item, ext in legacy:
+            if ext == "js" and not moved:
+                await resources.async_update_item(
+                    item[CONF_ID], {CONF_RESOURCE_TYPE_WS: resource_type, CONF_URL: url}
+                )
+                moved = True
+            else:
+                await resources.async_delete_item(item[CONF_ID])
+        _LOGGER.info(
+            "Moved the Scrypted card resources for %s off their token URLs",
+            entry.title,
+        )
+
+
+async def _async_remove_token_sensor(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the retired token sensor and the token history it recorded.
+
+    It published the Scrypted token as its state, so the recorder kept it.
+    """
+    entity_registry = er.async_get(hass)
+    if not (
+        entity_id := entity_registry.async_get_entity_id(
+            Platform.SENSOR, DOMAIN, token_sensor_unique_id(entry.entry_id)
+        )
+    ):
+        return
+    if hass.services.has_service("recorder", "purge_entities"):
+        try:
+            await hass.services.async_call(
+                "recorder",
+                "purge_entities",
+                {"entity_id": [entity_id], "keep_days": 0},
+                blocking=True,
+            )
+        except HomeAssistantError as err:
+            _LOGGER.warning(
+                "Could not purge the recorded history of %s: %s", entity_id, err
+            )
+    entity_registry.async_remove(entity_id)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Auth setup."""
     session = async_get_clientsession(hass, verify_ssl=False)
-    hass.http.register_view(ScryptedView(hass, session))
+    sessions = ScryptedSessions()
+    hass.http.register_view(ScryptedSessionView(sessions))
+    hass.http.register_view(ScryptedView(hass, session, sessions))
 
     if DOMAIN in config:
         async_create(
@@ -360,10 +442,10 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         hub_device_id = hub_device.id
         _async_prune_hidden_devices(hass, config_entry, client)
 
-    # Published only once setup can no longer fail: the proxy view and the
-    # token sensor resolve entries through this mapping, and a failed setup
-    # never reaches async_unload_entry to clean it up again.
-    hass.data.setdefault(DOMAIN, {})[token] = config_entry
+    # Published only once setup can no longer fail: the proxy view resolves
+    # entries through this mapping, and a failed setup never reaches
+    # async_unload_entry to clean it up again.
+    hass.data.setdefault(DOMAIN, {})[config_entry.entry_id] = config_entry
     manages_resources = bool(config_entry.options.get(CONF_AUTO_REGISTER_RESOURCES))
     config_entry.runtime_data = ScryptedRuntimeData(
         token=token,
@@ -372,6 +454,8 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         manages_resources=manages_resources,
     )
 
+    await _async_remove_token_sensor(hass, config_entry)
+    await _async_migrate_legacy_card_resources(hass, config_entry, token)
     if manages_resources:
         await _async_reconcile_card_resources(hass)
 
@@ -383,7 +467,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         # safe-area insets too. Without this HA also pads the panel container
         # and the two disagree, pushing the bottom of the iframe off-screen.
         "handle_safe_area": True,
-        "module_url": f"/api/{DOMAIN}/{token}/entrypoint.js",
+        "module_url": f"/api/{DOMAIN}/{config_entry.entry_id}/entrypoint.js",
     }
 
     panel_conf = {
@@ -391,7 +475,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         "version": "1.0.0",
         # Every entry shares one panel element, so the element reads which
         # entry's page to show from here rather than from its own source.
-        "iframe_url": f"/api/{DOMAIN}/{token}/entrypoint.html",
+        "iframe_url": f"/api/{DOMAIN}/{config_entry.entry_id}/entrypoint.html",
     }
 
     async_register_built_in_panel(
@@ -399,14 +483,18 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         "custom",
         sidebar_title=config_entry.data[CONF_NAME],
         sidebar_icon=config_entry.data[CONF_ICON],
-        frontend_url_path=f"{DOMAIN}_{token}",
+        frontend_url_path=_panel_url_path(config_entry),
         config=panel_conf,
         require_admin=False,
     )
 
-    # Set up token sensor
     await hass.config_entries.async_forward_entry_setups(config_entry, PLATFORMS)
     return True
+
+
+def _panel_url_path(config_entry: ConfigEntry) -> str:
+    """Return the panel's address; browser history keeps it, so no token."""
+    return f"{DOMAIN}_{config_entry.entry_id.lower()}"
 
 
 @callback
@@ -480,19 +568,13 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
     if (data := getattr(config_entry, "runtime_data", None)) and data.client:
         await data.client.async_disconnect()
 
-    token = next(
-        token
-        for token, entry in hass.data[DOMAIN].items()
-        if entry.entry_id == config_entry.entry_id
-    )
-
-    hass.data[DOMAIN].pop(token)
+    hass.data[DOMAIN].pop(config_entry.entry_id)
     if not hass.data[DOMAIN]:
         hass.data.pop(DOMAIN)
     if data and data.manages_resources:
         # Hand the cards to another entry, or remove them if none is left.
         await _async_reconcile_card_resources(hass)
-    async_remove_panel(hass, f"{DOMAIN}_{token}")
+    async_remove_panel(hass, _panel_url_path(config_entry))
     return True
 
 

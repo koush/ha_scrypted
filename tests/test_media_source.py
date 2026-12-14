@@ -5,9 +5,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+from yarl import URL
 
 from homeassistant.components import media_source
 from homeassistant.components.media_player import BrowseError
+from homeassistant.components.media_player.browse_media import (
+    async_process_play_media_url,
+)
 from homeassistant.components.media_source import Unresolvable
 from homeassistant.components.stream import FORMAT_CONTENT_TYPE, HLS_PROVIDER
 from homeassistant.setup import async_setup_component
@@ -21,7 +25,6 @@ from custom_components.scrypted.const import (
     CONF_SCRYPTED_NVR,
     DOMAIN,
 )
-from custom_components.scrypted.media_source import _entry_token
 from tests.conftest import setup_entry, video_clip
 
 
@@ -90,9 +93,14 @@ async def test_browse_day_lists_clips_with_one_rpc(hass, fake_sdk):
     ]
     clip = day.children[0]
     assert clip.can_play and not clip.can_expand
-    assert (
-        clip.thumbnail == "/api/scrypted/token/endpoint/@scrypted/nvr/public/clip1.jpg"
+    # Loaded by the browser as a plain <img>: authenticated by a signed path,
+    # and keyed by entry rather than by the Scrypted token.
+    thumbnail = URL(clip.thumbnail)
+    assert thumbnail.path == (
+        f"/api/scrypted/{entry.entry_id}/endpoint/@scrypted/nvr/public/clip1.jpg"
     )
+    assert set(thumbnail.query) == {"authSig"}
+    assert "token" not in clip.thumbnail
 
 
 async def test_day_window_spans_dst_transition(hass, fake_sdk):
@@ -118,7 +126,14 @@ async def test_resolve_clip_with_resources(hass, fake_sdk):
     play = await media_source.async_resolve_media(
         hass, f"media-source://scrypted/{entry.entry_id}/cam1/{day_id}/clip1", None
     )
-    assert play.url == "/api/scrypted/token/endpoint/@scrypted/nvr/public/clip1.mp4"
+    assert play.url == (
+        f"/api/scrypted/{entry.entry_id}/endpoint/@scrypted/nvr/public/clip1.mp4"
+    )
+    # Home Assistant signs a resolved relative URL before handing it out,
+    # which is what authenticates it at the proxy.
+    signed = URL(async_process_play_media_url(hass, play.url, allow_relative_url=True))
+    assert signed.path == play.url
+    assert set(signed.query) == {"authSig"}
     assert play.mime_type == "video/mp4"
 
 
@@ -266,13 +281,6 @@ async def test_resolve_malformed_identifier(hass, fake_sdk):
         await media_source.async_resolve_media(
             hass, f"media-source://scrypted/{entry.entry_id}/cam1", None
         )
-
-
-async def test_entry_token_missing_raises_browse_error(hass, fake_sdk):
-    """Entry token missing raises browse error."""
-    await setup_media_source(hass)
-    with pytest.raises(BrowseError, match="missing"):
-        _entry_token(hass, "missing")
 
 
 async def test_browse_root_with_multiple_entries_lists_entries(hass, fake_sdk):

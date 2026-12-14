@@ -12,7 +12,10 @@ from pytest_homeassistant.common import MockConfigEntry
 from scrypted_sdk import ScryptedConnectionError
 
 from homeassistant.components.frontend import DATA_PANELS
-from homeassistant.components.lovelace.const import DOMAIN as LL_DOMAIN
+from homeassistant.components.lovelace.const import (
+    CONF_RESOURCE_TYPE_WS,
+    DOMAIN as LL_DOMAIN,
+)
 from homeassistant.components.lovelace.resources import (
     ResourceStorageCollection,
     ResourceYAMLCollection,
@@ -27,8 +30,9 @@ from homeassistant.const import (
     CONF_URL,
     CONF_USERNAME,
 )
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.setup import async_setup_component
 
 from custom_components import scrypted
 from custom_components.scrypted.config_flow import entry_unique_id
@@ -88,21 +92,31 @@ class FakeYAMLResources(ResourceYAMLCollection):
 
 
 def test_get_card_resource_definitions():
-    """Test case for test_get_card_resource_definitions."""
-    resources = scrypted._get_card_resource_definitions("tok")
-    assert resources[0][1].endswith(".js")
-    assert resources[1][1].endswith(".css")
+    """One module, served under the entry's ID, loads the cards."""
+    assert scrypted._get_card_resource_definitions("abc") == [
+        ("module", "/api/scrypted/abc/nvr-cards.js")
+    ]
 
 
-def _card_urls(token: str) -> list[str]:
-    return [url for _, url in scrypted._get_card_resource_definitions(token)]
+def _card_urls(entry_id: str) -> list[str]:
+    return [url for _, url in scrypted._get_card_resource_definitions(entry_id)]
 
 
-def _card_items(token: str, first_id: int = 1) -> list[dict]:
-    js, css = _card_urls(token)
+def _card_items(entry_id: str, first_id: int = 1) -> list[dict]:
     return [
-        {CONF_ID: first_id, CONF_URL: js, "type": "module"},
-        {CONF_ID: first_id + 1, CONF_URL: css, "type": "css"},
+        {CONF_ID: first_id + offset, CONF_URL: url, "type": resource_type}
+        for offset, (resource_type, url) in enumerate(
+            scrypted._get_card_resource_definitions(entry_id)
+        )
+    ]
+
+
+def _legacy_items(token: str, first_id: int = 1) -> list[dict]:
+    """Return the script and stylesheet as stored before entry-keyed URLs."""
+    base = f"/api/scrypted/{token}/endpoint/@scrypted/nvr/assets/web-components"
+    return [
+        {CONF_ID: first_id, CONF_URL: f"{base}.js", "type": "module"},
+        {CONF_ID: first_id + 1, CONF_URL: f"{base}.css", "type": "css"},
     ]
 
 
@@ -112,18 +126,22 @@ def _urls(resources: FakeStorageResources) -> list[str]:
 
 def _live_entry(
     hass,
-    token: str,
+    entry_id: str,
     auto_register: bool = True,
     state: ConfigEntryState = ConfigEntryState.LOADED,
 ) -> MockConfigEntry:
-    """Add an entry whose token is live, as setup publishes it."""
+    """Add an entry that is live, as setup publishes it; its token is <id>-token."""
     entry = MockConfigEntry(
         domain=DOMAIN,
+        entry_id=entry_id,
         options={CONF_AUTO_REGISTER_RESOURCES: auto_register},
         state=state,
     )
     entry.add_to_hass(hass)
-    hass.data.setdefault(DOMAIN, {})[token] = entry
+    entry.runtime_data = scrypted.ScryptedRuntimeData(
+        token=f"{entry_id}-token", client=None
+    )
+    hass.data.setdefault(DOMAIN, {})[entry_id] = entry
     return entry
 
 
@@ -140,7 +158,7 @@ async def test_reconcile_without_lovelace_is_noop(hass):
 
 
 async def test_reconcile_creates_cards_for_a_managing_entry(hass):
-    """A managing entry with no copy stored gets one, under its token."""
+    """A managing entry with no copy stored gets one, under its ID."""
     resources = _storage(hass)
     _live_entry(hass, "tok")
 
@@ -151,7 +169,7 @@ async def test_reconcile_creates_cards_for_a_managing_entry(hass):
 
 
 async def test_reconcile_keeps_an_existing_copy(hass):
-    """A stored copy under a live token is left alone."""
+    """A stored copy under a live entry is left alone."""
     resources = _storage(hass, _card_items("tok"))
     _live_entry(hass, "tok")
 
@@ -162,20 +180,29 @@ async def test_reconcile_keeps_an_existing_copy(hass):
     assert _urls(resources) == _card_urls("tok")
 
 
-async def test_reconcile_completes_a_partial_copy(hass):
-    """A missing half of the pair is added next to the stored half."""
-    resources = _storage(hass, _card_items("tok")[:1])
+async def test_reconcile_replaces_an_orphaned_legacy_copy(hass):
+    """A token-URL copy nothing serves becomes the module; its stylesheet goes."""
+    resources = _storage(hass, _legacy_items("stale-token"))
     _live_entry(hass, "tok")
 
     await scrypted._async_reconcile_card_resources(hass)
 
-    assert _urls(resources) == _card_urls("tok")
+    assert not resources.created
+    assert resources.deleted == [2]
+    assert resources.async_items() == [
+        {
+            CONF_ID: 1,
+            CONF_URL: _card_urls("tok")[0],
+            "type": "module",
+            CONF_RESOURCE_TYPE_WS: "module",
+        }
+    ]
 
 
 async def test_reconcile_leaves_other_resources_alone(hass):
     """Only the NVR card resources are touched."""
     other = {CONF_ID: 99, CONF_URL: "/local/other-card.js", "type": "module"}
-    resources = _storage(hass, [other, *_card_items("old")])
+    resources = _storage(hass, [other, *_card_items("old"), *_legacy_items("x", 5)])
 
     await scrypted._async_reconcile_card_resources(hass)
 
@@ -186,7 +213,7 @@ async def test_reconcile_skips_cards_another_entry_serves(hass):
     """Regression: the cards script must load once, whichever entry serves it.
 
     It defines its custom elements without checking, so a second copy under
-    another entry's token throws in the browser.
+    another entry's URL throws in the browser.
     """
     resources = _storage(hass, _card_items("full"))
     _live_entry(hass, "full")
@@ -218,8 +245,8 @@ async def test_reconcile_after_restart_when_the_stored_owner_starts_last(hass):
     assert _urls(resources) == _card_urls("guest")
 
 
-async def test_reconcile_moves_a_stale_copy_to_a_live_token(hass):
-    """A copy under a token no entry serves is moved, keeping its IDs."""
+async def test_reconcile_moves_a_stale_copy_to_a_live_entry(hass):
+    """A copy under an entry nothing serves is moved, keeping its ID."""
     resources = _storage(hass, _card_items("old"))
     _live_entry(hass, "tok")
 
@@ -228,23 +255,32 @@ async def test_reconcile_moves_a_stale_copy_to_a_live_token(hass):
     assert not resources.created
     assert not resources.deleted
     assert resources.async_items() == [
-        {CONF_ID: 1, CONF_URL: _card_urls("tok")[0], "type": "module"},
-        {CONF_ID: 2, CONF_URL: _card_urls("tok")[1], "type": "css"},
+        {
+            CONF_ID: 1,
+            CONF_URL: _card_urls("tok")[0],
+            "type": "module",
+            CONF_RESOURCE_TYPE_WS: "module",
+        }
     ]
 
 
 async def test_reconcile_removes_duplicates(hass):
-    """Copies under several tokens, live or not, shrink to one."""
+    """Copies under several entries, live or not, shrink to one."""
     resources = _storage(
         hass,
-        [*_card_items("full"), *_card_items("guest", 3), *_card_items("old", 5)],
+        [
+            *_card_items("full"),
+            *_card_items("guest", 2),
+            *_card_items("old", 3),
+            *_legacy_items("stale-token", 4),
+        ],
     )
     _live_entry(hass, "full")
     _live_entry(hass, "guest")
 
     await scrypted._async_reconcile_card_resources(hass)
 
-    assert sorted(resources.deleted) == [3, 4, 5, 6]
+    assert sorted(resources.deleted) == [2, 3, 4, 5]
     assert _urls(resources) == _card_urls("full")
 
 
@@ -259,7 +295,7 @@ async def test_concurrent_reconcile_creates_the_cards_once(hass):
         scrypted._async_reconcile_card_resources(hass),
     )
 
-    assert len(resources.created) == 2
+    assert len(resources.created) == 1
     assert _urls(resources) == _card_urls("full")
 
 
@@ -275,7 +311,7 @@ async def test_reconcile_hands_the_cards_to_another_entry(hass):
 
 
 async def test_reconcile_hands_over_to_an_entry_still_setting_up(hass):
-    """Regression: an entry that published its token but isn't LOADED counts.
+    """Regression: an entry that is published but isn't LOADED counts.
 
     If one entry sets up while the owner unloads, the cards go to it rather
     than being removed.
@@ -295,11 +331,11 @@ async def test_reconcile_removes_cards_nothing_manages(hass):
 
     await scrypted._async_reconcile_card_resources(hass)
 
-    assert sorted(resources.deleted) == [1, 2]
+    assert resources.deleted == [1]
     assert not resources.async_items()
 
 
-async def test_reconcile_keeps_a_manual_copy_under_a_live_token(hass):
+async def test_reconcile_keeps_a_manual_copy_under_a_live_entry(hass):
     """A copy the user added for a live entry stays, even unmanaged."""
     resources = _storage(hass, _card_items("guest"))
     _live_entry(hass, "guest", auto_register=False)
@@ -333,15 +369,188 @@ async def test_reconcile_yaml_is_quiet_when_the_cards_are_listed(hass, caplog):
     assert not resources.deleted
 
 
+# ---------------------------------------------------------------------------
+# Moving cards off the token URLs
+# ---------------------------------------------------------------------------
+
+
+async def test_migrate_legacy_without_lovelace_is_noop(hass):
+    """Nothing to do when Lovelace has no resource collection."""
+    entry = _live_entry(hass, "tok", auto_register=False)
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+
+async def test_migrate_legacy_moves_the_entrys_cards(hass, caplog):
+    """The script becomes the cards module, the stylesheet goes, the IDs stay."""
+    other = {CONF_ID: 99, CONF_URL: "/local/other-card.js", "type": "module"}
+    theirs = _legacy_items("other-token", 10)
+    resources = _storage(hass, [*_legacy_items("tok-token"), other, *theirs])
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert not resources.created
+    assert resources.deleted == [2]
+    assert resources.async_items() == [
+        {
+            CONF_ID: 1,
+            CONF_URL: _card_urls("tok")[0],
+            "type": "module",
+            CONF_RESOURCE_TYPE_WS: "module",
+        },
+        other,
+        *theirs,
+    ]
+    # Logged without the token.
+    assert "tok-token" not in caplog.text
+
+
+async def test_migrate_legacy_keeps_one_module_from_duplicates(hass):
+    """Several copies of the legacy script collapse into one module."""
+    resources = _storage(
+        hass, [*_legacy_items("tok-token"), *_legacy_items("tok-token", 3)]
+    )
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert sorted(resources.deleted) == [2, 3, 4]
+    assert _urls(resources) == _card_urls("tok")
+
+
+async def test_migrate_legacy_moves_a_lone_stylesheet_away(hass):
+    """A stylesheet without its script is removed; the module loads it now."""
+    resources = _storage(hass, _legacy_items("tok-token")[1:])
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert resources.deleted == [2]
+    assert not resources.async_items()
+
+
+async def test_migrate_legacy_leaves_other_tokens_alone(hass):
+    """Only resources holding this entry's token are this entry's to move."""
+    items = [*_card_items("tok"), *_legacy_items("other-token", 2)]
+    resources = _storage(hass, items)
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert not resources.created
+    assert not resources.deleted
+    assert resources.async_items() == items
+
+
+async def test_migrate_legacy_yaml_warns(hass, caplog):
+    """YAML resources are read-only: say what to replace, and to rotate the token."""
+    resources = FakeYAMLResources(_legacy_items("tok-token"))
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=resources)
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert "no longer used" in caplog.text
+    assert _card_urls("tok")[0] in caplog.text
+    assert "change that Scrypted user's password" in caplog.text
+    assert "tok-token" not in caplog.text
+
+
+async def test_migrate_legacy_yaml_quiet_without_legacy(hass, caplog):
+    """No warning when the YAML resources hold no token URL for this entry."""
+    hass.data[LL_DOMAIN] = SimpleNamespace(resources=FakeYAMLResources())
+    entry = _live_entry(hass, "tok", auto_register=False)
+
+    await scrypted._async_migrate_legacy_card_resources(hass, entry, "tok-token")
+
+    assert "no longer used" not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Retiring the token sensor
+# ---------------------------------------------------------------------------
+
+
+def _register_token_sensor(hass, entry: MockConfigEntry) -> str:
+    return (
+        er.async_get(hass)
+        .async_get_or_create(
+            "sensor",
+            DOMAIN,
+            token_sensor_unique_id(entry.entry_id),
+            config_entry=entry,
+        )
+        .entity_id
+    )
+
+
+async def test_remove_token_sensor_purges_and_removes(hass):
+    """The sensor's history is purged, then its registry entry removed."""
+    entry = _live_entry(hass, "tok")
+    entity_id = _register_token_sensor(hass, entry)
+    calls = []
+    hass.services.async_register(
+        "recorder", "purge_entities", lambda call: calls.append(call.data)
+    )
+
+    await scrypted._async_remove_token_sensor(hass, entry)
+
+    assert calls == [{"entity_id": [entity_id], "keep_days": 0}]
+    assert er.async_get(hass).async_get(entity_id) is None
+
+
+async def test_remove_token_sensor_without_recorder(hass):
+    """Without the recorder there is no history, but the sensor still goes."""
+    entry = _live_entry(hass, "tok")
+    entity_id = _register_token_sensor(hass, entry)
+
+    await scrypted._async_remove_token_sensor(hass, entry)
+
+    assert er.async_get(hass).async_get(entity_id) is None
+
+
+async def test_remove_token_sensor_when_purge_fails(hass, caplog):
+    """A failed purge is logged and the sensor is removed anyway."""
+    entry = _live_entry(hass, "tok")
+    entity_id = _register_token_sensor(hass, entry)
+
+    def _fail(call):
+        raise HomeAssistantError("recorder busy")
+
+    hass.services.async_register("recorder", "purge_entities", _fail)
+
+    await scrypted._async_remove_token_sensor(hass, entry)
+
+    assert "Could not purge the recorded history" in caplog.text
+    assert er.async_get(hass).async_get(entity_id) is None
+
+
+async def test_remove_token_sensor_without_one_is_noop(hass):
+    """An entry that never had the sensor needs nothing done."""
+    entry = _live_entry(hass, "tok")
+    calls = []
+    hass.services.async_register(
+        "recorder", "purge_entities", lambda call: calls.append(call.data)
+    )
+
+    await scrypted._async_remove_token_sensor(hass, entry)
+
+    assert not calls
+
+
 async def test_async_setup_without_domain_config(hass, mock_scrypted_view):
     """Test case for test_async_setup_without_domain_config."""
-    registered = {}
-    hass.http = SimpleNamespace(
-        register_view=lambda view: registered.setdefault("view", view)
-    )
+    registered = []
+    hass.http = SimpleNamespace(register_view=registered.append)
     result = await scrypted.async_setup(hass, {})
     assert result is True
-    assert registered["view"] == "view"
+    session_view, proxy_view = registered
+    assert isinstance(session_view, scrypted.ScryptedSessionView)
+    assert proxy_view == "view"
+    # Both views share one session store: the cookie one issues is the one
+    # the proxy accepts.
+    _, _, sessions = mock_scrypted_view.call_args.args
+    assert session_view._sessions is sessions
 
 
 async def test_async_setup_imports_yaml_config(
@@ -388,7 +597,8 @@ async def test_async_setup_entry_registers_resources_and_panel(
     assert result is True
     mock_reconcile_card_resources.assert_awaited()
     mock_forward_entry_setups.assert_awaited()
-    assert hass.data[DOMAIN]["token"] == entry
+    assert hass.data[DOMAIN] == {entry.entry_id: entry}
+    assert entry.runtime_data.token == "token"
     assert entry.options[CONF_SCRYPTED_NVR] is False
     assert CONF_SCRYPTED_NVR not in entry.data
     assert not mock_async_reload.called
@@ -623,14 +833,14 @@ async def test_async_unload_entry(
         },
     )
     entry.add_to_hass(hass)
-    hass.data.setdefault(DOMAIN, {})["token"] = entry
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry
     entry.runtime_data = scrypted.ScryptedRuntimeData(
         token="token", client=None, manages_resources=True
     )
     result = await scrypted.async_unload_entry(hass, entry)
     assert result is True
     mock_reconcile_card_resources.assert_awaited_once_with(hass)
-    assert f"{DOMAIN}_token" in mock_remove_panel.removed_panels
+    assert mock_remove_panel.removed_panels == [f"{DOMAIN}_{entry.entry_id.lower()}"]
     assert DOMAIN not in hass.data
 
 
@@ -640,7 +850,7 @@ async def test_async_unload_entry_leaves_resources_it_does_not_manage(
     """An entry that didn't manage the cards doesn't touch them on unload."""
     entry = MockConfigEntry(domain=DOMAIN)
     entry.add_to_hass(hass)
-    hass.data.setdefault(DOMAIN, {})["token"] = entry
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry
     entry.runtime_data = scrypted.ScryptedRuntimeData(token="token", client=None)
     assert await scrypted.async_unload_entry(hass, entry)
     mock_reconcile_card_resources.assert_not_awaited()
@@ -654,12 +864,12 @@ async def test_async_unload_entry_after_auto_register_turned_off(
     The reload that applies the option unloads with the new options already
     in place, so unload goes by what the entry did at setup.
     """
-    resources = _storage(hass, _card_items("token"))
     entry = MockConfigEntry(
         domain=DOMAIN, options={CONF_AUTO_REGISTER_RESOURCES: False}
     )
+    resources = _storage(hass, _card_items(entry.entry_id))
     entry.add_to_hass(hass)
-    hass.data.setdefault(DOMAIN, {})["token"] = entry
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry
     entry.runtime_data = scrypted.ScryptedRuntimeData(
         token="token", client=None, manages_resources=True
     )
@@ -669,10 +879,10 @@ async def test_async_unload_entry_after_auto_register_turned_off(
     assert not resources.async_items()
 
 
-async def test_panel_registered_with_token(
+async def test_panel_registered_by_entry(
     hass, mock_register_built_in_panel, mock_forward_entry_setups
 ):
-    """Test that panel is registered using token in the URL path."""
+    """The panel's address, kept in browser history, names the entry, not the token."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -691,16 +901,19 @@ async def test_panel_registered_with_token(
     entry.add_to_hass(hass)
     result = await scrypted.async_setup_entry(hass, entry)
     assert result is True
-    assert (
-        mock_register_built_in_panel.captured_kwargs["frontend_url_path"]
-        == f"{DOMAIN}_token"
+    kwargs = mock_register_built_in_panel.captured_kwargs
+    assert kwargs["frontend_url_path"] == f"{DOMAIN}_{entry.entry_id.lower()}"
+    config = kwargs["config"]
+    assert config["_panel_custom"]["module_url"] == (
+        f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.js"
     )
+    assert "token" not in str(kwargs)
 
 
-async def test_panel_unregistered_with_token(
+async def test_panel_unregistered_by_entry(
     hass, mock_reconcile_card_resources, mock_remove_panel
 ):
-    """Test that panel is unregistered using the same token-based URL path."""
+    """The panel is unregistered under the same entry-based URL path."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         data={
@@ -711,17 +924,17 @@ async def test_panel_unregistered_with_token(
         },
     )
     entry.add_to_hass(hass)
-    hass.data.setdefault(DOMAIN, {})["token"] = entry
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = entry
     result = await scrypted.async_unload_entry(hass, entry)
     assert result is True
-    assert mock_remove_panel.removed_panels == [f"{DOMAIN}_token"]
+    assert mock_remove_panel.removed_panels == [f"{DOMAIN}_{entry.entry_id.lower()}"]
 
 
 async def test_panel_reload_uses_consistent_url_path(hass, mock_panel_lifecycle):
     """Test that panel can be reloaded without 'Overwriting panel' errors.
 
     This verifies that both registration and unregistration use the same
-    token-based URL path, allowing clean reloads.
+    entry-based URL path, allowing clean reloads.
     """
     entry = MockConfigEntry(
         domain=DOMAIN,
@@ -739,24 +952,22 @@ async def test_panel_reload_uses_consistent_url_path(hass, mock_panel_lifecycle)
         },
     )
     entry.add_to_hass(hass)
+    panel = f"{DOMAIN}_{entry.entry_id.lower()}"
 
     # First setup
     result = await scrypted.async_setup_entry(hass, entry)
     assert result is True
-    assert f"{DOMAIN}_token" in mock_panel_lifecycle["registered"]
+    assert panel in mock_panel_lifecycle["registered"]
 
     # Unload
     result = await scrypted.async_unload_entry(hass, entry)
     assert result is True
-    assert f"{DOMAIN}_token" not in mock_panel_lifecycle["registered"]
-
-    # Re-add token mapping for second setup
-    hass.data.setdefault(DOMAIN, {})
+    assert panel not in mock_panel_lifecycle["registered"]
 
     # Second setup (simulating reload) - should not raise ValueError
     result = await scrypted.async_setup_entry(hass, entry)
     assert result is True
-    assert f"{DOMAIN}_token" in mock_panel_lifecycle["registered"]
+    assert panel in mock_panel_lifecycle["registered"]
 
 
 async def test_setup_entry_creates_client_and_unloads(hass):
@@ -1071,7 +1282,7 @@ async def test_panel_config_names_its_own_entry(
     # All entries share the ha-panel-scrypted element, which reads this to
     # decide which entry's Scrypted page to show.
     config = mock_register_built_in_panel.captured_kwargs["config"]
-    assert config["iframe_url"] == f"/api/{DOMAIN}/token/entrypoint.html"
+    assert config["iframe_url"] == f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.html"
 
 
 def _user_entry(username: str) -> MockConfigEntry:
@@ -1113,38 +1324,29 @@ async def test_two_users_on_one_server_keep_separate_panels(
             assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        registry = er.async_get(hass)
-
-        def token_sensor(entry: MockConfigEntry) -> str | None:
-            return registry.async_get_entity_id(
-                "sensor", DOMAIN, token_sensor_unique_id(entry.entry_id)
-            )
-
-        # Each user keeps its own token sensor; they used to share the host
-        # as unique ID, so the second was rejected.
-        assert token_sensor(full) is not None
-        assert token_sensor(restricted) is not None
-        assert token_sensor(full) != token_sensor(restricted)
+        # Each entry proxies with its own user's token.
+        assert full.runtime_data.token == "token_full"
+        assert restricted.runtime_data.token == "token_restricted"
 
         panels = hass.data[DATA_PANELS]
-        for username in ("full", "restricted"):
-            panel = panels[f"{DOMAIN}_token_{username}"]
+        for entry in (full, restricted):
+            panel = panels[f"{DOMAIN}_{entry.entry_id.lower()}"]
             assert panel.config["iframe_url"] == (
-                f"/api/{DOMAIN}/token_{username}/entrypoint.html"
+                f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.html"
             )
 
         # Disabling the restricted entry (e.g. outside guest mode) leaves the
         # full one alone, and enabling it again restores its panel.
         assert await hass.config_entries.async_unload(restricted.entry_id)
-        assert f"{DOMAIN}_token_restricted" not in panels
-        assert f"{DOMAIN}_token_full" in panels
+        assert f"{DOMAIN}_{restricted.entry_id.lower()}" not in panels
+        assert f"{DOMAIN}_{full.entry_id.lower()}" in panels
         assert full.state is ConfigEntryState.LOADED
-        assert hass.states.get(token_sensor(full)).state == "token_full"
+        assert hass.data[DOMAIN] == {full.entry_id: full}
 
         assert await hass.config_entries.async_setup(restricted.entry_id)
         await hass.async_block_till_done()
         assert restricted.state is ConfigEntryState.LOADED
-        assert f"{DOMAIN}_token_restricted" in panels
+        assert f"{DOMAIN}_{restricted.entry_id.lower()}" in panels
         assert full.state is ConfigEntryState.LOADED
 
 
@@ -1216,3 +1418,35 @@ async def test_migration_rejects_a_newer_version(hass):
     entry.add_to_hass(hass)
 
     assert not await scrypted.async_migrate_entry(hass, entry)
+
+
+async def test_setup_scrubs_the_token_from_sensor_and_cards(hass, fake_sdk):
+    """Upgrading removes the token sensor and moves cards off the token URLs."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={
+            CONF_HOST: "1.2.3.4",
+            CONF_USERNAME: "u",
+            CONF_PASSWORD: "p",
+            CONF_NAME: "Scrypted",
+            CONF_ICON: "mdi:memory",
+        },
+        options={
+            CONF_AUTO_REGISTER_RESOURCES: False,
+            CONF_SCRYPTED_NVR: False,
+            CONF_ENABLE_ENTITIES: True,
+            CONF_DEVICE_TYPES: DEFAULT_DEVICE_TYPES,
+        },
+        minor_version=3,
+    )
+    entry.add_to_hass(hass)
+    entity_id = _register_token_sensor(hass, entry)
+    # Lovelace is a dependency; set it up first so its data isn't replaced.
+    assert await async_setup_component(hass, LL_DOMAIN, {})
+    resources = _storage(hass, _legacy_items("token"))
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert er.async_get(hass).async_get(entity_id) is None
+    assert _urls(resources) == _card_urls(entry.entry_id)
