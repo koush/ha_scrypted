@@ -97,7 +97,8 @@ async def test_browse_day_lists_clips_with_one_rpc(hass, fake_sdk):
     # and keyed by entry rather than by the Scrypted token.
     thumbnail = URL(clip.thumbnail)
     assert thumbnail.path == (
-        f"/api/scrypted/{entry.entry_id}/endpoint/@scrypted/nvr/public/clip1.jpg"
+        f"/api/scrypted/{entry.entry_id.lower()}"
+        "/endpoint/@scrypted/nvr/public/clip1.jpg"
     )
     assert set(thumbnail.query) == {"authSig"}
     assert "token" not in clip.thumbnail
@@ -127,7 +128,8 @@ async def test_resolve_clip_with_resources(hass, fake_sdk):
         hass, f"media-source://scrypted/{entry.entry_id}/cam1/{day_id}/clip1", None
     )
     assert play.url == (
-        f"/api/scrypted/{entry.entry_id}/endpoint/@scrypted/nvr/public/clip1.mp4"
+        f"/api/scrypted/{entry.entry_id.lower()}"
+        "/endpoint/@scrypted/nvr/public/clip1.mp4"
     )
     # Home Assistant signs a resolved relative URL before handing it out,
     # which is what authenticates it at the proxy.

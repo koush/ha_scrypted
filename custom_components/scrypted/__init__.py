@@ -48,7 +48,13 @@ from .const import (
     DOMAIN,
 )
 from .entity import exposed_device
-from .http import ScryptedSessions, ScryptedSessionView, ScryptedView, retrieve_token
+from .http import (
+    ScryptedSessions,
+    ScryptedSessionView,
+    ScryptedView,
+    proxy_entry_id,
+    retrieve_token,
+)
 from .hub import ScryptedClient
 from .sdk import get_base_url
 from .sensor import token_sensor_unique_id
@@ -108,9 +114,11 @@ def _get_card_resource_definitions(entry_id: str) -> list[tuple[str, str]]:
     """Return the Lovelace resources that power the Scrypted cards.
 
     One module: it loads the cards' script and stylesheet once the browser
-    holds a proxy session (see nvr-cards.js).
+    holds a proxy session (see nvr-cards.js). The URL uses the lowercased
+    entry ID, like every browser-facing proxy URL; the Scrypted NVR UI
+    derives the panel path from it.
     """
-    return [("module", f"/api/{DOMAIN}/{entry_id}/{CARDS_JS_FILENAME}")]
+    return [("module", f"/api/{DOMAIN}/{proxy_entry_id(entry_id)}/{CARDS_JS_FILENAME}")]
 
 
 def _resource_lock(hass: HomeAssistant) -> asyncio.Lock:
@@ -153,8 +161,11 @@ async def _async_reconcile_card_resources(hass: HomeAssistant) -> None:
             return
 
         entries: dict[str, ConfigEntry] = hass.data.get(DOMAIN, {})
+        # Compare stored and configured IDs in their browser URL form, since
+        # config entry IDs are uppercase while the URLs are lowercased.
+        live = {proxy_entry_id(entry_id) for entry_id in entries}
         managing = [
-            entry_id
+            proxy_entry_id(entry_id)
             for entry_id, entry in entries.items()
             if entry.options.get(CONF_AUTO_REGISTER_RESOURCES)
         ]
@@ -165,7 +176,7 @@ async def _async_reconcile_card_resources(hass: HomeAssistant) -> None:
         copies: list[tuple[dict, str | None]] = []
         for item in resources.async_items():
             if match := _CARD_RESOURCE_URL.match(item[CONF_URL]):
-                copies.append((item, match["entry_id"]))
+                copies.append((item, proxy_entry_id(match["entry_id"])))
             elif _LEGACY_CARD_RESOURCE_URL.match(item[CONF_URL]):
                 copies.append((item, None))
 
@@ -174,7 +185,7 @@ async def _async_reconcile_card_resources(hass: HomeAssistant) -> None:
         # an entry that registers resources. With neither, the copies left
         # point at entries nothing serves.
         owner = next(
-            (entry_id for _, entry_id in copies if entry_id in entries),
+            (entry_id for _, entry_id in copies if entry_id in live),
             managing[0] if managing else None,
         )
 
@@ -467,7 +478,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         # safe-area insets too. Without this HA also pads the panel container
         # and the two disagree, pushing the bottom of the iframe off-screen.
         "handle_safe_area": True,
-        "module_url": f"/api/{DOMAIN}/{config_entry.entry_id}/entrypoint.js",
+        "module_url": (
+            f"/api/{DOMAIN}/{proxy_entry_id(config_entry.entry_id)}/entrypoint.js"
+        ),
     }
 
     panel_conf = {
@@ -475,7 +488,9 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         "version": "1.0.0",
         # Every entry shares one panel element, so the element reads which
         # entry's page to show from here rather than from its own source.
-        "iframe_url": f"/api/{DOMAIN}/{config_entry.entry_id}/entrypoint.html",
+        "iframe_url": (
+            f"/api/{DOMAIN}/{proxy_entry_id(config_entry.entry_id)}/entrypoint.html"
+        ),
     }
 
     async_register_built_in_panel(
@@ -494,7 +509,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
 
 def _panel_url_path(config_entry: ConfigEntry) -> str:
     """Return the panel's address; browser history keeps it, so no token."""
-    return f"{DOMAIN}_{config_entry.entry_id.lower()}"
+    return f"{DOMAIN}_{proxy_entry_id(config_entry.entry_id)}"
 
 
 @callback

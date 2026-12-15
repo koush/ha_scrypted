@@ -98,6 +98,19 @@ def test_get_card_resource_definitions():
     ]
 
 
+def test_get_card_resource_definitions_lowercases_entry_id():
+    """Regression: entry IDs are uppercase ULIDs; resource URLs are lowercase.
+
+    The NVR card script derives the sidebar panel path from its own URL, and
+    the panel is registered lowercased.
+    """
+    entry = MockConfigEntry(domain=DOMAIN)
+    assert entry.entry_id == entry.entry_id.upper()
+    assert scrypted._get_card_resource_definitions(entry.entry_id) == [
+        ("module", f"/api/scrypted/{entry.entry_id.lower()}/nvr-cards.js")
+    ]
+
+
 def _card_urls(entry_id: str) -> list[str]:
     return [url for _, url in scrypted._get_card_resource_definitions(entry_id)]
 
@@ -178,6 +191,30 @@ async def test_reconcile_keeps_an_existing_copy(hass):
     assert not resources.created
     assert not resources.deleted
     assert _urls(resources) == _card_urls("tok")
+
+
+async def test_reconcile_lowercases_a_stored_capitalized_entry_url(hass):
+    """A copy stored under a capitalized entry ID is moved to the lowercase URL."""
+    entry_id = MockConfigEntry(domain=DOMAIN).entry_id
+    assert entry_id == entry_id.upper()
+    resources = _storage(
+        hass,
+        [
+            {
+                CONF_ID: 1,
+                CONF_URL: f"/api/scrypted/{entry_id}/nvr-cards.js",
+                "type": "module",
+                CONF_RESOURCE_TYPE_WS: "module",
+            }
+        ],
+    )
+    _live_entry(hass, entry_id)
+
+    await scrypted._async_reconcile_card_resources(hass)
+
+    assert not resources.created
+    assert not resources.deleted
+    assert _urls(resources) == [f"/api/scrypted/{entry_id.lower()}/nvr-cards.js"]
 
 
 async def test_reconcile_replaces_an_orphaned_legacy_copy(hass):
@@ -905,7 +942,7 @@ async def test_panel_registered_by_entry(
     assert kwargs["frontend_url_path"] == f"{DOMAIN}_{entry.entry_id.lower()}"
     config = kwargs["config"]
     assert config["_panel_custom"]["module_url"] == (
-        f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.js"
+        f"/api/{DOMAIN}/{entry.entry_id.lower()}/entrypoint.js"
     )
     assert "token" not in str(kwargs)
 
@@ -1282,7 +1319,9 @@ async def test_panel_config_names_its_own_entry(
     # All entries share the ha-panel-scrypted element, which reads this to
     # decide which entry's Scrypted page to show.
     config = mock_register_built_in_panel.captured_kwargs["config"]
-    assert config["iframe_url"] == f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.html"
+    assert config["iframe_url"] == (
+        f"/api/{DOMAIN}/{entry.entry_id.lower()}/entrypoint.html"
+    )
 
 
 def _user_entry(username: str) -> MockConfigEntry:
@@ -1332,7 +1371,7 @@ async def test_two_users_on_one_server_keep_separate_panels(
         for entry in (full, restricted):
             panel = panels[f"{DOMAIN}_{entry.entry_id.lower()}"]
             assert panel.config["iframe_url"] == (
-                f"/api/{DOMAIN}/{entry.entry_id}/entrypoint.html"
+                f"/api/{DOMAIN}/{entry.entry_id.lower()}/entrypoint.html"
             )
 
         # Disabling the restricted entry (e.g. outside guest mode) leaves the

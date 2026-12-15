@@ -29,6 +29,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .entity import device_matches
+from .http import proxy_entry_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ def _proxy_url(entry_id: str, href: str) -> str:
     media URL itself; thumbnails are signed by the caller.
     """
     path_qs = URL(href).raw_path_qs
-    return f"/api/{DOMAIN}/{entry_id}/{path_qs.lstrip('/')}"
+    return f"/api/{DOMAIN}/{proxy_entry_id(entry_id)}/{path_qs.lstrip('/')}"
 
 
 def _clip_title(clip: dict) -> str:

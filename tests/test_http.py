@@ -378,10 +378,26 @@ async def test_handle_entrypoint_html(
     )
 
     assert _body_text(response) == (
-        f"scrypted /api/scrypted/{entry.entry_id}/ {ui} html-content"
+        f"scrypted /api/scrypted/{entry.entry_id.lower()}/ {ui} html-content"
     )
     assert response.headers["Content-Type"] == "text/html"
     assert response.headers["Cache-Control"] == "no-store, max-age=0"
+
+
+async def test_handle_entrypoint_html_lowercases_entry_id(
+    hass, scrypted_view, mock_web_request
+):
+    """Regression: entry IDs are uppercase ULIDs; proxy URLs are lowercase."""
+    entry = _register_entry(hass)
+    assert entry.entry_id == entry.entry_id.upper()
+
+    response = await scrypted_view._handle(
+        mock_web_request(), entry.entry_id.lower(), ENTRYPOINT_HTML_FILENAME
+    )
+
+    assert _body_text(response) == (
+        f"scrypted /api/scrypted/{entry.entry_id.lower()}/ core html-content"
+    )
 
 
 @pytest.mark.parametrize(

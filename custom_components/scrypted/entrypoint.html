@@ -16,8 +16,13 @@
             if (requested) {
                 try {
                     const u = new URL(requested, window.location.origin);
-                    if (u.origin === window.location.origin && u.pathname.startsWith(base))
-                        target = u.pathname + u.search + u.hash;
+                    // Entry IDs are uppercase ULIDs while proxy URLs use the
+                    // ID lowercased, and older links can spell it either way.
+                    // Accept both, rewriting the prefix to this entry's
+                    // canonical lowercase URL.
+                    if (u.origin === window.location.origin &&
+                        u.pathname.toLowerCase().startsWith(base.toLowerCase()))
+                        target = base + u.pathname.slice(base.length) + u.search + u.hash;
                 }
                 catch (e) {
                 }
