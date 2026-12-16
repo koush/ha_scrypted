@@ -17,7 +17,6 @@ from aiohttp.web_exceptions import (
     HTTPBadGateway,
     HTTPBadRequest,
     HTTPNotFound,
-    HTTPUnauthorized,
 )
 from multidict import CIMultiDict
 from yarl import URL
@@ -254,8 +253,12 @@ class ScryptedView(HomeAssistantView):
                     },
                 )
 
+            # Returned, never raised: Home Assistant's ban middleware counts a
+            # raised 401 as a failed login and bans the caller after a few,
+            # and a page whose session lapsed (a laptop waking, a phone in a
+            # pocket) sends several of these from the user's own device.
             if not self._is_authorized(request):
-                raise HTTPUnauthorized()
+                return web.Response(status=401, text="401: Unauthorized")
             entry = self._get_entry(entry_id)
 
             if path == ENTRYPOINT_HTML_FILENAME:

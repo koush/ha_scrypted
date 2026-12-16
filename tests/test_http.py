@@ -46,6 +46,19 @@ from tests.const import (
 )
 
 
+def _assert_returned_401(response) -> None:
+    """Check a refusal was returned as a 401, never raised.
+
+    Home Assistant's ban middleware counts a raised HTTPUnauthorized as a
+    failed login and bans the caller after a few. A page whose proxy session
+    lapsed (a sleeping laptop, a phone in a pocket) fires several of these
+    from the user's own device: they are not login attempts.
+    """
+    assert isinstance(response, web.Response)
+    assert not isinstance(response, HTTPUnauthorized)
+    assert response.status == 401
+
+
 def _register_entry(
     hass, token: str = TOKEN, host: str = HOST_WITH_PORT, **kwargs
 ) -> MockConfigEntry:
@@ -414,9 +427,9 @@ async def test_handle_rejects_unauthenticated(
         headers={"Connection": "Upgrade", "Upgrade": "websocket"},
     )
 
-    with pytest.raises(HTTPUnauthorized):
-        await scrypted_view._handle(request, entry.entry_id, path)
+    response = await scrypted_view._handle(request, entry.entry_id, path)
 
+    _assert_returned_401(response)
     scrypted_view._session.request.assert_not_called()
     scrypted_view._session.ws_connect.assert_not_called()
 
@@ -426,8 +439,9 @@ async def test_handle_rejects_unknown_session(hass, scrypted_view, mock_web_requ
     entry = _register_entry(hass)
     request = mock_web_request(authenticated=False, cookies={SESSION_COOKIE: "made-up"})
 
-    with pytest.raises(HTTPUnauthorized):
-        await scrypted_view._handle(request, entry.entry_id, GENERIC_PATH)
+    response = await scrypted_view._handle(request, entry.entry_id, GENERIC_PATH)
+
+    _assert_returned_401(response)
 
 
 async def test_handle_rejects_unauthenticated_before_the_entry_lookup(
@@ -436,8 +450,9 @@ async def test_handle_rejects_unauthenticated_before_the_entry_lookup(
     """Unauthenticated callers can't probe which entry IDs exist."""
     request = mock_web_request(authenticated=False)
 
-    with pytest.raises(HTTPUnauthorized):
-        await scrypted_view._handle(request, "unknown-entry", GENERIC_PATH)
+    response = await scrypted_view._handle(request, "unknown-entry", GENERIC_PATH)
+
+    _assert_returned_401(response)
 
 
 async def test_handle_unknown_entry_is_not_found(scrypted_view, mock_web_request):
