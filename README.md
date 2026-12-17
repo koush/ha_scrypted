@@ -67,6 +67,23 @@ browser (camera → day → clip) and play through HA's stream component.
 State updates are pushed; no polling. Entities reconnect automatically if the
 server restarts.
 
+### Intercom playback progress
+
+Scrypted fetches the media URL for playback. To estimate duration and return
+the speaker to idle, Home Assistant also needs to reach the URL and have
+`ffprobe` available on its PATH. The integration checks HTTP(S) URLs for common
+audio file types and Home Assistant TTS. For TTS without duration metadata it
+can use `ffmpeg` to decode the audio with a short time limit.
+
+Playback can proceed even if Home Assistant cannot determine the duration.
+The speaker stays playing until stopped or replaced in that case. The idle
+transition is an estimate based on the media duration.
+
+Each Home Assistant playback request resets the intercom before starting
+audio. This clears residual state after Apple Home intercom use on affected
+cameras. A reset can also interrupt an active intercom conversation in
+another app.
+
 ## Development
 
 ### Using Dev Container (Recommended)
