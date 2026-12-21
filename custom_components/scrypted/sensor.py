@@ -12,7 +12,6 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
-    CONF_HOST,
     LIGHT_LUX,
     PERCENTAGE,
     UV_INDEX,
@@ -24,7 +23,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
 from .entity import (
     ScryptedDeviceEntity,
     ScryptedEntityDescriptionMixin,
@@ -160,13 +158,6 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Scrypted sensors from config entry."""
-    token = next(
-        token
-        for token, entry in hass.data[DOMAIN].items()
-        if entry.entry_id == config_entry.entry_id
-    )
-    async_add_entities([ScryptedTokenSensor(config_entry, token)])
-
     client = config_entry.runtime_data.client
 
     def _discover(device_id: str) -> list[ScryptedSensor]:
@@ -182,28 +173,12 @@ async def async_setup_entry(
 
 
 def token_sensor_unique_id(entry_id: str) -> str:
-    """Return the token sensor's unique ID, one per entry.
+    """Return the unique ID the retired token sensor had, one per entry.
 
-    It was the host, which two Scrypted users on one server share.
+    The sensor published the Scrypted token as its state. It is gone, and
+    setup removes its registry entry and history by this ID.
     """
     return f"{entry_id}_token"
-
-
-class ScryptedTokenSensor(SensorEntity):
-    """Representation of a Scrypted token sensor."""
-
-    def __init__(
-        self,
-        config_entry: ConfigEntry,
-        token: str,
-    ) -> None:
-        """Initialize a ScryptedTokenSensor entity."""
-        self._attr_name = f"{DOMAIN.title()} token: {config_entry.data[CONF_HOST]}"
-        self._attr_unique_id = token_sensor_unique_id(config_entry.entry_id)
-        self._attr_native_value = token
-        self._attr_icon = "mdi:shield-key"
-        self._attr_should_poll = False
-        self._attr_extra_state_attributes = {CONF_HOST: config_entry.data[CONF_HOST]}
 
 
 class ScryptedSensor(ScryptedDeviceEntity, SensorEntity):

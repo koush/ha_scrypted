@@ -2,18 +2,36 @@
 <html lang="en">
 
 <head>
-    <title>Scrypted></title>
+    <title>Scrypted</title>
     <script>
         function main() {
-            {
-                const search = new URLSearchParams(window.parent.location.search);
-                const u = search.get('url') || '/api/scrypted/__TOKEN__/endpoint/@scrypted/core/public/';
-                window.location.href = u;
-                // navigating within the companion app seems to require a window reload.
-                // maybe due to trapping url/history changes?
-                if (search.get('reload'))
-                    setTimeout(() => window.location.reload(), 100);
+            const base = '/api/__DOMAIN__/__ENTRY_ID__/';
+            const search = new URLSearchParams(window.parent.location.search);
+            // ?url= on the panel page deep-links into this entry's Scrypted
+            // UI. Anything else (another origin, a javascript: URL, another
+            // entry) would run with the viewer's Home Assistant session, so
+            // it falls back to the UI's start page.
+            let target = base + 'endpoint/@scrypted/__UI__/public/';
+            const requested = search.get('url');
+            if (requested) {
+                try {
+                    const u = new URL(requested, window.location.origin);
+                    // Entry IDs are uppercase ULIDs while proxy URLs use the
+                    // ID lowercased, and older links can spell it either way.
+                    // Accept both, rewriting the prefix to this entry's
+                    // canonical lowercase URL.
+                    if (u.origin === window.location.origin &&
+                        u.pathname.toLowerCase().startsWith(base.toLowerCase()))
+                        target = base + u.pathname.slice(base.length) + u.search + u.hash;
+                }
+                catch (e) {
+                }
             }
+            window.location.href = target;
+            // navigating within the companion app seems to require a window reload.
+            // maybe due to trapping url/history changes?
+            if (search.get('reload'))
+                setTimeout(() => window.location.reload(), 100);
         }
         main();
     </script>

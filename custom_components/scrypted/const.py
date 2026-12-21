@@ -53,3 +53,12 @@ HA_PLUGIN_ID = "@scrypted/homeassistant"
 # integration and are exposed regardless of the type allowlist.
 SMART_SENSOR_PLUGIN_ID = "@scrypted/objectdetector"
 SMART_SENSOR_TYPE = "Sensor"
+
+CARDS_JS_FILENAME = "nvr-cards.js"
+SESSION_JS_FILENAME = "session.js"
+
+# Browser sessions for the proxy (see http.ScryptedSessions).
+SESSION_URL = f"/api/{DOMAIN}_session"
+SESSION_COOKIE = f"{DOMAIN}_session"
+SESSION_COOKIE_PATH = f"/api/{DOMAIN}/"
+SESSION_TTL_SECONDS = 15 * 60
