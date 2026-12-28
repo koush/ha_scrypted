@@ -42,6 +42,19 @@ USER_INPUT = {
 }
 
 
+async def test_user_flow_defaults_auto_register_on(hass):
+    """The setup form enables automatic resource registration by default."""
+    init_result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    auto_field = next(
+        key
+        for key in init_result["data_schema"].schema
+        if key.schema == CONF_AUTO_REGISTER_RESOURCES
+    )
+    assert auto_field.default() is True
+
+
 async def test_user_flow_creates_entry(hass):
     """Test case for test_user_flow_creates_entry."""
     init_result = await hass.config_entries.flow.async_init(
@@ -297,6 +310,16 @@ async def test_options_flow_defaults_to_entry_data(hass):
     validated = form_schema({})
     assert validated[CONF_AUTO_REGISTER_RESOURCES] is True
     assert validated[CONF_SCRYPTED_NVR] is True
+
+
+async def test_options_flow_defaults_auto_register_on(hass):
+    """Options fall back to automatic resource registration being on."""
+    entry = MockConfigEntry(domain=DOMAIN, options={})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    schema_keys = list(result["data_schema"].schema.keys())
+    auto_field, _, _, _, _ = schema_keys
+    assert auto_field.default() is True
 
 
 async def test_options_flow_respects_existing_options(hass):

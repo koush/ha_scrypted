@@ -103,7 +103,7 @@ _LEGACY_CARD_RESOURCE_URL = re.compile(
     r"/endpoint/@scrypted/nvr/assets/web-components\.(?P<ext>js|css)$"
 )
 _OPTION_DEFAULTS = {
-    CONF_AUTO_REGISTER_RESOURCES: False,
+    CONF_AUTO_REGISTER_RESOURCES: True,
     CONF_SCRYPTED_NVR: False,
     CONF_ENABLE_ENTITIES: True,
     CONF_DEVICE_TYPES: DEFAULT_DEVICE_TYPES,

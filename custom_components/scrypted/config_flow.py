@@ -101,7 +101,7 @@ def text_selector(selector_type: TextSelectorType) -> TextSelector:
 def _get_config_schema(
     default: dict[str, Any] | None,
     *,
-    auto_register_default: bool = False,
+    auto_register_default: bool = True,
     include_nvr: bool = False,
     include_auto_register: bool = False,
 ) -> vol.Schema:
@@ -292,8 +292,8 @@ class ScryptedConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if data and CONF_AUTO_REGISTER_RESOURCES in data:
             return data[CONF_AUTO_REGISTER_RESOURCES]
         if options := self.context.get("options"):
-            return options.get(CONF_AUTO_REGISTER_RESOURCES, False)
-        return False
+            return options.get(CONF_AUTO_REGISTER_RESOURCES, True)
+        return True
 
     @staticmethod
     @callback
@@ -331,7 +331,7 @@ class ScryptedOptionsFlowHandler(config_entries.OptionsFlow):
         current_auto = self.config_entry.options.get(CONF_AUTO_REGISTER_RESOURCES)
         if current_auto is None:
             current_auto = self.config_entry.data.get(
-                CONF_AUTO_REGISTER_RESOURCES, False
+                CONF_AUTO_REGISTER_RESOURCES, True
             )
 
         current_nvr = self.config_entry.options.get(CONF_SCRYPTED_NVR)

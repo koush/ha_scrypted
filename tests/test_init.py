@@ -748,6 +748,12 @@ async def test_ensure_entry_options_adds_defaults(hass, mock_async_update_entry)
     changed = await scrypted._async_ensure_entry_options(hass, entry)
     assert changed is True
     mock_async_update_entry.assert_called_once()
+    assert (
+        mock_async_update_entry.call_args.kwargs["options"][
+            CONF_AUTO_REGISTER_RESOURCES
+        ]
+        is True
+    )
 
 
 async def test_async_setup_entry_handles_missing_token(
