@@ -60,6 +60,10 @@ you're sure they're gone.
   switch per Scrypted NVR app (one per user per phone or Mac) that mutes its
   push notifications. Off by default: anyone with Home Assistant access could
   then mute any household member's notifications.
+- **Entry ID sensor** — `Scrypted entry ID: <host>`, one per config entry.
+  Paste its state into Scrypted's Home Assistant notifier to link the
+  companion app (see the
+  [Scrypted docs](https://docs.scrypted.app/home-assistant.html#entry-id)).
 
 Scrypted NVR detection clips are also available in the Home Assistant media
 browser (camera → day → clip) and play through HA's stream component.

@@ -6,12 +6,14 @@ from types import SimpleNamespace
 
 from pytest_homeassistant.common import MockConfigEntry
 
+from homeassistant.const import CONF_HOST
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.scrypted import ScryptedRuntimeData, sensor
 from custom_components.scrypted.const import DOMAIN
 from custom_components.scrypted.sensor import SENSORS, ScryptedSensor
 from tests.conftest import setup_entry
+from tests.const import EXAMPLE_HOST
 
 
 def test_token_sensor_unique_id():
@@ -28,6 +30,16 @@ async def test_no_token_sensor(hass, fake_sdk):
         for state in hass.states.async_all("sensor")
         if "token" in state.entity_id or state.state == "token"
     ]
+
+
+def test_entry_id_sensor_attributes():
+    """The entry ID sensor carries the name the Scrypted docs point users to."""
+    entry = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: EXAMPLE_HOST})
+    entity = sensor.ScryptedEntryIdSensor(entry)
+    assert entity.name == f"Scrypted entry ID: {EXAMPLE_HOST}"
+    assert entity.native_value == entry.entry_id
+    assert entity.unique_id == f"{entry.entry_id}_entry_id"
+    assert entity.extra_state_attributes[CONF_HOST] == EXAMPLE_HOST
 
 
 async def test_device_sensors_created(hass, fake_sdk):

@@ -1373,6 +1373,15 @@ async def test_two_users_on_one_server_keep_separate_panels(
         assert full.runtime_data.token == "token_full"
         assert restricted.runtime_data.token == "token_restricted"
 
+        # Each user's entry ID sensor reports its own entry, for linking
+        # the companion app.
+        registry = er.async_get(hass)
+        for entry in (full, restricted):
+            entry_id_sensor = registry.async_get_entity_id(
+                "sensor", DOMAIN, f"{entry.entry_id}_entry_id"
+            )
+            assert hass.states.get(entry_id_sensor).state == entry.entry_id
+
         panels = hass.data[DATA_PANELS]
         for entry in (full, restricted):
             panel = panels[f"{DOMAIN}_{entry.entry_id.lower()}"]
