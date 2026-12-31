@@ -37,7 +37,8 @@ def test_entry_id_sensor_attributes():
     entry = MockConfigEntry(domain=DOMAIN, data={CONF_HOST: EXAMPLE_HOST})
     entity = sensor.ScryptedEntryIdSensor(entry)
     assert entity.name == f"Scrypted entry ID: {EXAMPLE_HOST}"
-    assert entity.native_value == entry.entry_id
+    # Lowercase, to match the panel path the NVR builds from it.
+    assert entity.native_value == entry.entry_id.lower()
     assert entity.unique_id == f"{entry.entry_id}_entry_id"
     assert entity.extra_state_attributes[CONF_HOST] == EXAMPLE_HOST
 

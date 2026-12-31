@@ -31,6 +31,7 @@ from .entity import (
     async_setup_scrypted_platform,
     device_matches,
 )
+from .http import proxy_entry_id
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -200,7 +201,9 @@ class ScryptedEntryIdSensor(SensorEntity):
         # The docs name this sensor, so keep the name in step with them.
         self._attr_name = f"{DOMAIN.title()} entry ID: {config_entry.data[CONF_HOST]}"
         self._attr_unique_id = f"{config_entry.entry_id}_entry_id"
-        self._attr_native_value = config_entry.entry_id
+        # The NVR builds the panel and proxy URLs from this value, and the
+        # panel is registered under the lowercase ID.
+        self._attr_native_value = proxy_entry_id(config_entry.entry_id)
         self._attr_extra_state_attributes = {CONF_HOST: config_entry.data[CONF_HOST]}
 
 

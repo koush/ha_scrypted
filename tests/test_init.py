@@ -1380,7 +1380,9 @@ async def test_two_users_on_one_server_keep_separate_panels(
             entry_id_sensor = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_entry_id"
             )
-            assert hass.states.get(entry_id_sensor).state == entry.entry_id
+            state = hass.states.get(entry_id_sensor).state
+            assert state == entry.entry_id.lower()
+            assert f"{DOMAIN}_{state}" in hass.data[DATA_PANELS]
 
         panels = hass.data[DATA_PANELS]
         for entry in (full, restricted):
