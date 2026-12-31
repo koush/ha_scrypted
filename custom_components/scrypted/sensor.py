@@ -12,6 +12,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    CONF_HOST,
     LIGHT_LUX,
     PERCENTAGE,
     UV_INDEX,
@@ -23,6 +24,7 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .const import DOMAIN
 from .entity import (
     ScryptedDeviceEntity,
     ScryptedEntityDescriptionMixin,
@@ -158,6 +160,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Scrypted sensors from config entry."""
+    async_add_entities([ScryptedEntryIdSensor(config_entry)])
+
     client = config_entry.runtime_data.client
 
     def _discover(device_id: str) -> list[ScryptedSensor]:
@@ -179,6 +183,25 @@ def token_sensor_unique_id(entry_id: str) -> str:
     setup removes its registry entry and history by this ID.
     """
     return f"{entry_id}_token"
+
+
+class ScryptedEntryIdSensor(SensorEntity):
+    """The config entry ID, pasted into Scrypted to link the companion app.
+
+    Scrypted's Home Assistant notifier asks for it so a tapped "Link Companion
+    App" notification can be matched to this entry.
+    """
+
+    _attr_icon = "mdi:identifier"
+    _attr_should_poll = False
+
+    def __init__(self, config_entry: ConfigEntry) -> None:
+        """Initialize a ScryptedEntryIdSensor entity."""
+        # The docs name this sensor, so keep the name in step with them.
+        self._attr_name = f"{DOMAIN.title()} entry ID: {config_entry.data[CONF_HOST]}"
+        self._attr_unique_id = f"{config_entry.entry_id}_entry_id"
+        self._attr_native_value = config_entry.entry_id
+        self._attr_extra_state_attributes = {CONF_HOST: config_entry.data[CONF_HOST]}
 
 
 class ScryptedSensor(ScryptedDeviceEntity, SensorEntity):
